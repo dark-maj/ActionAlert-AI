@@ -6,16 +6,29 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 
 ---
 
+## Tech Stack
+
+| Layer | Technology |
+|---|---|
+| **Backend & API** | Python (`3.10+`, tested on `3.14`), FastAPI, Uvicorn, Pydantic |
+| **Urgency Classifier** | `scikit-learn` (`TfidfVectorizer` + `LogisticRegression`, serialized with `joblib`) |
+| **Action & Deadline Extraction** | Google Gemini (`gemini-3.5-flash` via `google-generativeai`, JSON mode) |
+| **Email & Notifications** | Gmail API (`google-api-python-client`, `gmail.readonly`), Telegram Bot API |
+| **Storage** | PostgreSQL (`psycopg` + `psycopg_pool`, e.g. Neon) in production; SQLite locally |
+| **Frontend** | Vanilla HTML, CSS, and JavaScript (`frontend/`), served via FastAPI `StaticFiles` |
+| **Deployment** | Render (`render.yaml`, `Procfile`) |
+
+---
+
 ## Features
 
-- **Urgency classifier:** TF-IDF + Logistic Regression (scikit-learn) labels each email `urgent` or `not_urgent` with a confidence score.
-- **Deadline and action extraction:** Gemini reads the email and returns the deadline plus a list of action items as JSON.
+- **Two-stage AI pipeline:** a fast local TF-IDF + Logistic Regression classifier (`scikit-learn`) labels each email `urgent` or `not_urgent` with a confidence score; only `urgent` emails are sent to Gemini (`gemini-3.5-flash`) to extract deadlines and action items as structured JSON.
 - **Gmail integration:** read-only OAuth access (`gmail.readonly`) fetches and classifies your latest emails.
-- **Telegram alerts:** urgent emails with a deadline in the next 24h are pushed to your phone, once per email.
-- **Inbox dashboard:** history table with a label filter, urgent-row highlighting, a "Fetch new emails" button and per-row delete.
-- **Persistent storage:** Postgres (Neon) in production, SQLite locally, chosen automatically.
-- **Retention:** emails older than `RETENTION_DAYS` (default 30) are cleaned up automatically.
-- **Owner-only inbox:** `/emails` and `/history` require an `X-App-Password` header. `/classify` stays public for demos.
+- **Telegram alerts:** urgent emails with a deadline in the next 24h are pushed to your phone once per email (with a console fallback if Telegram is unconfigured).
+- **Inbox dashboard:** history table with a label filter, urgent-row highlighting, a "Fetch new emails" button, and per-row delete.
+- **Persistent storage:** PostgreSQL (Neon, pooled via `psycopg_pool`) in production when `DATABASE_URL` is set, or SQLite locally, sharing the same SQL queries.
+- **Retention:** emails older than `RETENTION_DAYS` (default `30`) are cleaned up automatically on startup and on `/emails` runs.
+- **Auth & rate limiting:** `/emails`, `/history`, and `DELETE /history/{id}` require an `X-App-Password` header (verified with `secrets.compare_digest` when `APP_PASSWORD` is set). `/classify` stays public for demos and is rate-limited to 10 requests/minute per client IP.
 
 ---
 
@@ -24,13 +37,13 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 ```
                     ┌──────────────────────────────┐
  Browser ──────────▶│ FastAPI (src/main.py)        │
- (frontend/         │                              │
-  index.html)       │  /classify ─┐                │
-                    │  /emails  ──┼─▶ classifier ──┼──▶ urgent? ──▶ Gemini extractor
+ (frontend/)        │                              │
+                    │  /classify ─┐                │
+                    │  /emails  ──┼─▶ classifier ──┼──▶ urgent? ──▶ Gemini (gemini-3.5-flash)
  cron-job.org ─────▶│  /history   │   (TF-IDF+LR)  │                 (deadline, actions)
  (/health, /emails) │  /health    │                │                        │
                     └─────────────┼────────────────┘                        ▼
-                                  │                       deadline < 24h ──▶ Telegram
+                                  │                       deadline <= 24h ─▶ Telegram
                      Gmail API ◀──┘ (/emails only)
                                   │
                                   ▼
@@ -39,14 +52,19 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 
 | File | Role |
 |---|---|
-| `src/main.py` | FastAPI app, routes, password check, alert logic |
-| `src/classifier.py` | Text cleaning, training and prediction |
-| `src/extractor.py` | Gemini prompt for deadline and action items |
-| `src/gmail_auth.py` | Gmail OAuth and fetching recent emails |
-| `src/storage.py` | Postgres/SQLite storage with the same SQL for both |
-| `src/notifier.py` | Telegram alerts, with a console fallback |
-| `frontend/index.html` | Single-page UI (vanilla JS, no build step) |
+| `src/main.py` | FastAPI app, lifespan startup, routes, password check, rate limiting, alert logic |
+| `src/classifier.py` | Text cleaning, TF-IDF + Logistic Regression training and prediction |
+| `src/extractor.py` | Gemini (`gemini-3.5-flash`) prompt for JSON deadline and action-item extraction |
+| `src/gmail_auth.py` | Gmail OAuth (`GMAIL_TOKEN_JSON` or `token.json`) and recent email fetching |
+| `src/storage.py` | Dual Postgres (`psycopg_pool`) / SQLite storage with unified SQL |
+| `src/notifier.py` | Telegram Bot API alerts with console fallback |
+| `frontend/index.html` | Dashboard & classifier UI markup |
+| `frontend/styles.css` | Dashboard & classifier styling |
+| `frontend/app.js` | Client-side logic for `/classify`, `/emails`, and `/history` (no build step) |
+| `models/classifier.pkl` | Serialized scikit-learn pipeline |
+| `data/emails.csv` | Labelled training dataset |
 | `test_train.py` | Retrains `models/classifier.pkl` from `data/emails.csv` |
+| `render.yaml` / `Procfile` | Render deployment configuration |
 
 ---
 
@@ -54,11 +72,11 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| `POST` | `/classify` | public | Body `{"subject": "...", "body": "..."}` → label, confidence, deadline, actions |
-| `GET` | `/emails?n=10` | password | Fetch, classify, save and alert on the latest `n` Gmail emails |
-| `GET` | `/history?limit=50&label=urgent` | password | Saved emails, newest first |
-| `DELETE` | `/history/{id}` | password | Remove one saved email |
-| `GET` | `/health` | public | Health check used by Render and the keep-alive ping |
+| `POST` | `/classify` | public (10 req/min/IP) | Body `{"subject": "...", "body": "..."}` → label, confidence, deadline, actions |
+| `GET` | `/emails?n=10` | `X-App-Password` | Fetch, classify, save, and alert on the latest `n` Gmail emails |
+| `GET` | `/history?limit=50&label=urgent` | `X-App-Password` | Saved emails, newest first |
+| `DELETE` | `/history/{id}` | `X-App-Password` | Remove one saved email |
+| `GET` | `/health` | public | Health check (`{"Status": "ok"}`) used by Render and keep-alive pings |
 
 ---
 

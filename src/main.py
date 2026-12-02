@@ -1,4 +1,4 @@
-﻿from fastapi import FastAPI, HTTPException,Header,Depends
+﻿from fastapi import FastAPI, HTTPException,Header,Depends,Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from src.classifier import predict
@@ -11,6 +11,8 @@ from src.storage import init_db,save_email,get_email,list_emails,delete_email,de
 from src.notifier import send_alert
 import os
 import secrets
+import time
+from collections import defaultdict, deque
 
 
 
@@ -53,15 +55,48 @@ def verify_password(x_app_password: str = Header(None)):
         raise HTTPException(status_code=401, detail="Invalid or missing password")
 
 
-@app.post("/classify")
+# /classify is public and calls Gemini, so cap how often one visitor can hit it.
+# In-memory: resets on restart and is per-process, which is fine for one
+# Render instance.
+CLASSIFY_LIMIT = 10
+CLASSIFY_WINDOW = 60  # seconds
+_classify_hits = defaultdict(deque)
+
+
+def client_ip(request: Request):
+    # Behind Render's proxy request.client.host is the proxy; the real client
+    # is the first entry of X-Forwarded-For.
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+def rate_limit_classify(request: Request):
+    now = time.monotonic()
+    hits = _classify_hits[client_ip(request)]
+    while hits and now - hits[0] > CLASSIFY_WINDOW:
+        hits.popleft()
+    if len(hits) >= CLASSIFY_LIMIT:
+        raise HTTPException(
+            status_code=429,
+            detail="Too many requests - please wait a minute and try again.",
+        )
+    hits.append(now)
+
+
+@app.post("/classify",dependencies=[Depends(rate_limit_classify)])
 def classifier(req:EmailRequest):
     text = (req.subject + " " + req.body).strip()
     if not text:
         raise HTTPException(status_code=400, detail="Email body cannot be empty")
     if not os.path.exists(MODEL_PATH):
         raise HTTPException(status_code=503, detail="Model file not available")
-    else:
-        label, confidence = predict(text)
+    label, confidence = predict(text)
+    # Only pay for the slow Gemini call when the cheap model says it matters,
+    # same as /emails does.
+    extracted = {"deadline": None, "actions": []}
+    if str(label[0]) == "urgent":
         extracted = extract(text)
     deadline = extracted.get("deadline")
     if str(label[0]) == "urgent" and deadline:
