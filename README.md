@@ -61,6 +61,7 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 | `frontend/index.html` | Dashboard & classifier UI markup |
 | `frontend/styles.css` | Dashboard & classifier styling |
 | `frontend/app.js` | Client-side logic for `/classify`, `/emails`, and `/history` (no build step) |
+| `extension/` | Manifest V3 Chrome extension for live Gmail urgency badges & action cards |
 | `models/classifier.pkl` | Serialized scikit-learn pipeline |
 | `data/emails.csv` | Labelled training dataset |
 | `test_train.py` | Retrains `models/classifier.pkl` from `data/emails.csv` |
@@ -76,7 +77,7 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 | `GET` | `/emails?n=10` | `X-App-Password` | Fetch, classify, save, and alert on the latest `n` Gmail emails |
 | `GET` | `/history?limit=50&label=urgent` | `X-App-Password` | Saved emails, newest first |
 | `DELETE` | `/history/{id}` | `X-App-Password` | Remove one saved email |
-| `GET` | `/health` | public | Health check (`{"Status": "ok"}`) used by Render and keep-alive pings |
+| `GET / HEAD` | `/health` | public | Health check (`{"Status": "ok"}`) used by Render and keep-alive pings |
 
 ---
 
@@ -118,8 +119,20 @@ To retrain the classifier after editing `data/emails.csv`, run `python test_trai
 | `TELEGRAM_BOT_TOKEN` | no | Bot token from @BotFather. If unset, alerts are printed to the console |
 | `TELEGRAM_CHAT_ID` | no | Your chat ID (send the bot a message, then check `getUpdates`) |
 | `RETENTION_DAYS` | no | Delete saved emails older than this many days, default `30`. `0` keeps everything |
+| `TIMEZONE` | no | IANA timezone name (e.g. `Asia/Kolkata`, default `UTC`) used for naive deadline timestamps |
 
 Never commit `.env`, `credentials.json` or `token.json`; they're in `.gitignore`.
+
+---
+
+## Chrome Extension (Gmail)
+
+The `extension/` folder contains a Manifest V3 Chrome extension that classifies opened emails directly inside Gmail (`mail.google.com`) using your `/classify` endpoint.
+
+1. Open `chrome://extensions` in Chrome and enable **Developer mode**.
+2. Click **Load unpacked** and select the `extension/` folder.
+3. Open any email in Gmail—an **ActionAlert AI** card appears above the message body with the urgency label, confidence, deadline, and action items.
+4. Click the extension icon in Chrome's toolbar to test text manually or switch the backend URL (defaults to `https://actionalert-ai.onrender.com`; supports `http://127.0.0.1:8000` for local testing).
 
 ---
 

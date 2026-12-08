@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>ActionAlert AI</title>
+  <style>
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      width: 320px;
+      margin: 0;
+      padding: 14px;
+      color: #1f2937;
+      background: #ffffff;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0 0 10px;
+    }
+    label {
+      display: block;
+      font-size: 12px;
+      font-weight: 600;
+      margin: 8px 0 4px;
+    }
+    input, textarea {
+      width: 100%;
+      box-sizing: border-box;
+      border: 1px solid #d1d5db;
+      border-radius: 6px;
+      padding: 6px 8px;
+      font-size: 12px;
+      font-family: inherit;
+    }
+    textarea {
+      min-height: 70px;
+      resize: vertical;
+    }
+    .row {
+      display: flex;
+      gap: 6px;
+      margin-top: 8px;
+    }
+    button {
+      border: 0;
+      border-radius: 6px;
+      padding: 7px 10px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #111827;
+      color: #ffffff;
+    }
+    button.secondary {
+      background: #e5e7eb;
+      color: #111827;
+    }
+    #status, #result {
+      margin-top: 8px;
+      font-size: 12px;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <h1>ActionAlert AI for Gmail</h1>
+
+  <label for="apiUrl">Backend API URL</label>
+  <input id="apiUrl" type="url" placeholder="https://actionalert-ai.onrender.com" />
+  <div class="row">
+    <button id="saveBtn" class="secondary" type="button">Save URL</button>
+    <button id="resetBtn" class="secondary" type="button">Use Live Render</button>
+  </div>
+  <div id="status"></div>
+
+  <label for="testBody">Quick Test</label>
+  <textarea id="testBody" placeholder="Paste email text to classify..."></textarea>
+  <div class="row">
+    <button id="testBtn" type="button">Classify</button>
+  </div>
+  <div id="result"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
+

@@ -29,23 +29,47 @@ def get_service():
     service = build("gmail", "v1", credentials=creds)
     return service
 import base64
+import html
+import re
+
+
+def _decode_b64(data: str) -> str:
+    return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+
+
+def _strip_html(raw_html: str) -> str:
+    text = re.sub(r"<(script|style)[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
+
+
+def _find_part_body(payload: dict, target_mime: str) -> str:
+    if payload.get("mimeType") == target_mime:
+        data = payload.get("body", {}).get("data")
+        if data:
+            return _decode_b64(data)
+    for part in payload.get("parts", []):
+        found = _find_part_body(part, target_mime)
+        if found:
+            return found
+    return ""
 
 
 def _extract_body(payload: dict) -> str:
-      """Return the plain-text body of a Gmail message payload, or '' if none found."""
-      # Case 1: single-part message — body is right here
-      data = payload.get("body", {}).get("data")
-      if data:
-          return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+    """Return the plain-text body of a Gmail message payload, or stripped HTML if no plain text exists."""
+    # Single-part message: body sits directly on the payload.
+    data = payload.get("body", {}).get("data")
+    if data:
+        raw = _decode_b64(data)
+        return _strip_html(raw) if payload.get("mimeType") == "text/html" else raw
 
-      # Case 2: multipart — walk one level of parts looking for text/plain
-      for part in payload.get("parts", []):
-          if part.get("mimeType") == "text/plain":
-              data = part.get("body", {}).get("data")
-              if data:
-                  return base64.urlsafe_b64decode(data).decode("utf-8", errors="replace")
+    # Multipart message: walk nested parts, preferring text/plain over text/html.
+    plain = _find_part_body(payload, "text/plain")
+    if plain:
+        return plain
 
-      return ""
+    html_body = _find_part_body(payload, "text/html")
+    return _strip_html(html_body) if html_body else ""
 
 
 def list_recent_emails(service, n: int = 10) -> list[dict]:
@@ -63,8 +87,8 @@ def list_recent_emails(service, n: int = 10) -> list[dict]:
           ).execute()
 
           headers = msg.get("payload", {}).get("headers", [])
-          subject = next((h["value"] for h in headers if h["name"] == "Subject"), "")
-          sender = next((h["value"] for h in headers if h["name"] == "From"), "")
+          subject = next((h["value"] for h in headers if h["name"].lower() == "subject"), "")
+          sender = next((h["value"] for h in headers if h["name"].lower() == "from"), "")
 
           body = _extract_body(msg.get("payload", {}))
 
