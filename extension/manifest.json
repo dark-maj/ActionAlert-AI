@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "ActionAlert AI for Gmail",
+  "version": "1.0.0",
+  "description": "Flags urgent Gmail messages and extracts deadlines and action items using ActionAlert AI.",
+  "permissions": ["storage"],
+  "host_permissions": [
+    "https://actionalert-ai.onrender.com/*",
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8000/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_popup": "popup.html",
+    "default_title": "ActionAlert AI"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://mail.google.com/*"],
+      "js": ["content.js"],
+      "css": ["styles.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}
+
