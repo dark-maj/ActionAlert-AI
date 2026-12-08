@@ -46,6 +46,20 @@ class ClassifyResponse(BaseModel):
     confidence: float
     deadline: str | None
     actions: list[str]
+    category: str | None = None
+
+
+class BatchClassifyRequest(BaseModel):
+    items: list[EmailRequest]
+
+
+class BatchClassifyItem(BaseModel):
+    label: str
+    confidence: float
+
+
+class BatchClassifyResponse(BaseModel):
+    results: list[BatchClassifyItem]
 def verify_password(x_app_password: str = Header(None)):
     # No APP_PASSWORD set (local dev) means the inbox routes are open.
     password = os.getenv("APP_PASSWORD")
@@ -132,8 +146,33 @@ def classifier(req:EmailRequest):
           label=str(label[0]),
           confidence=round(float(confidence), 2),
           deadline=deadline,
-          actions=extracted.get("actions", [])
+          actions=extracted.get("actions", []),
+          category=extracted.get("category"),
     )
+
+
+@app.post("/classify/batch", response_model=BatchClassifyResponse, dependencies=[Depends(rate_limit_classify)])
+def classify_batch(req: BatchClassifyRequest):
+    """Fast local-only batch classification for Gmail inbox list rows (no Gemini calls)."""
+    if len(req.items) > 50:
+        raise HTTPException(status_code=400, detail="Batch size cannot exceed 50 items")
+    if not os.path.exists(MODEL_PATH):
+        raise HTTPException(status_code=503, detail="Model file not available")
+
+    results = []
+    for item in req.items:
+        text = (item.subject + " " + item.body).strip()
+        if not text:
+            results.append(BatchClassifyItem(label="not_urgent", confidence=0.0))
+            continue
+        label, confidence = predict(text)
+        results.append(
+            BatchClassifyItem(
+                label=str(label[0]),
+                confidence=round(float(confidence), 2),
+            )
+        )
+    return BatchClassifyResponse(results=results)
 
 @app.get("/emails",dependencies=[Depends(verify_password)])
 def get_emails(n: int = 10):
