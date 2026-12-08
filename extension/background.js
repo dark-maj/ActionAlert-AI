@@ -27,6 +27,21 @@ async function classifyEmail(subject, body) {
   return await response.json();
 }
 
+async function classifyBatch(items) {
+  const baseUrl = await getApiBaseUrl();
+  const response = await fetch(`${baseUrl}/classify/batch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ items })
+  });
+
+  if (!response.ok) {
+    throw new Error(`HTTP ${response.status}`);
+  }
+
+  return await response.json();
+}
+
 async function warmUpBackend() {
   const baseUrl = await getApiBaseUrl();
   try {
@@ -41,6 +56,13 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
 
   if (message.type === "WARM_UP") {
     warmUpBackend().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message.type === "CLASSIFY_BATCH") {
+    classifyBatch(message.items || [])
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Batch failed" }));
     return true;
   }
 

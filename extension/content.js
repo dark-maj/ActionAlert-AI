@@ -2,10 +2,20 @@
   const CARD_ID = "actionalert-ai-card";
   const CACHE_STORAGE_KEY = "aaEmailCache";
   const MAX_CACHE_ENTRIES = 100;
+  const CATEGORY_LABELS = {
+    domain_expiry: "Domain Expiry",
+    billing: "Billing",
+    security: "Security",
+    deadline: "Deadline",
+    meeting: "Meeting",
+    other: "Urgent"
+  };
   const cache = new Map();
+  const batchCache = new Map();
   let cacheLoaded = false;
   let debounceTimer = null;
   let lastKey = null;
+  let batchInFlight = false;
 
   async function loadCache() {
     if (cacheLoaded) return;
@@ -75,6 +85,14 @@
       badge.textContent = `Not Urgent · ${Math.round(payload.confidence * 100)}%`;
     }
     titleWrap.appendChild(badge);
+
+    if (state === "urgent" && payload.category && payload.category !== "other") {
+      const catEl = document.createElement("span");
+      catEl.className = "aa-category";
+      catEl.textContent = CATEGORY_LABELS[payload.category] || payload.category;
+      titleWrap.appendChild(catEl);
+    }
+
     header.appendChild(titleWrap);
 
     if (state !== "loading") {
@@ -183,9 +201,73 @@
     );
   }
 
+  function applyInboxPill(subjectEl, result) {
+    if (!result || result.label !== "urgent") return;
+    if (subjectEl.querySelector(".aa-inbox-pill")) return;
+
+    const pill = document.createElement("span");
+    pill.className = "aa-inbox-pill";
+    pill.textContent = "URGENT";
+    pill.title = `ActionAlert AI: ${Math.round(result.confidence * 100)}% urgent`;
+    subjectEl.prepend(pill);
+  }
+
+  function scanInboxRows() {
+    if (batchInFlight) return;
+    const rows = Array.from(document.querySelectorAll("tr.zA")).slice(0, 30);
+    if (!rows.length) return;
+
+    const pending = [];
+    for (const row of rows) {
+      const subjectEl = row.querySelector(".bog");
+      if (!subjectEl) continue;
+
+      const snippetEl = row.querySelector(".y2");
+      const subject = (subjectEl.innerText || "").replace(/^URGENT\s*/, "").trim();
+      const snippet = (snippetEl ? snippetEl.innerText : "").trim();
+      if (!subject && !snippet) continue;
+
+      const key = `${subject}::${snippet.slice(0, 160)}`;
+      if (batchCache.has(key)) {
+        applyInboxPill(subjectEl, batchCache.get(key));
+        continue;
+      }
+
+      if (row.dataset.aaPending === "1") continue;
+      row.dataset.aaPending = "1";
+      pending.push({ row, subjectEl, key, subject, body: snippet });
+    }
+
+    if (!pending.length) return;
+    batchInFlight = true;
+
+    chrome.runtime.sendMessage(
+      {
+        type: "CLASSIFY_BATCH",
+        items: pending.map((p) => ({ subject: p.subject, body: p.body }))
+      },
+      (resp) => {
+        batchInFlight = false;
+        if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data || !Array.isArray(resp.data.results)) {
+          for (const p of pending) delete p.row.dataset.aaPending;
+          return;
+        }
+        resp.data.results.forEach((res, idx) => {
+          const item = pending[idx];
+          if (!item) return;
+          batchCache.set(item.key, res);
+          applyInboxPill(item.subjectEl, res);
+        });
+      }
+    );
+  }
+
   function scheduleCheck() {
     clearTimeout(debounceTimer);
-    debounceTimer = setTimeout(() => analyzeCurrentEmail(false), 350);
+    debounceTimer = setTimeout(() => {
+      analyzeCurrentEmail(false);
+      scanInboxRows();
+    }, 350);
   }
 
   const observer = new MutationObserver(scheduleCheck);
