@@ -27,8 +27,24 @@ async function classifyEmail(subject, body) {
   return await response.json();
 }
 
+async function warmUpBackend() {
+  const baseUrl = await getApiBaseUrl();
+  try {
+    await fetch(`${baseUrl}/health`, { method: "GET" });
+  } catch (_) {
+    // Best-effort warm-up; ignore errors.
+  }
+}
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (!message || message.type !== "CLASSIFY_EMAIL") return false;
+  if (!message) return false;
+
+  if (message.type === "WARM_UP") {
+    warmUpBackend().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message.type !== "CLASSIFY_EMAIL") return false;
 
   classifyEmail(message.subject, message.body)
     .then((data) => sendResponse({ ok: true, data }))

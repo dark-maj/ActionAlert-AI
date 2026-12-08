@@ -1,8 +1,37 @@
 (() => {
   const CARD_ID = "actionalert-ai-card";
+  const CACHE_STORAGE_KEY = "aaEmailCache";
+  const MAX_CACHE_ENTRIES = 100;
   const cache = new Map();
+  let cacheLoaded = false;
   let debounceTimer = null;
   let lastKey = null;
+
+  async function loadCache() {
+    if (cacheLoaded) return;
+    cacheLoaded = true;
+    try {
+      const stored = await chrome.storage.local.get({ [CACHE_STORAGE_KEY]: [] });
+      for (const [k, v] of stored[CACHE_STORAGE_KEY]) {
+        cache.set(k, v);
+      }
+    } catch (_) {
+      // Fall back to in-memory cache if storage is unavailable.
+    }
+  }
+
+  async function saveToCache(key, value) {
+    cache.set(key, value);
+    if (cache.size > MAX_CACHE_ENTRIES) {
+      const oldestKey = cache.keys().next().value;
+      cache.delete(oldestKey);
+    }
+    try {
+      await chrome.storage.local.set({ [CACHE_STORAGE_KEY]: Array.from(cache.entries()) });
+    } catch (_) {
+      // Ignore storage quota errors.
+    }
+  }
 
   function getOpenedEmail() {
     const subjectEl = document.querySelector("h2.hP");
@@ -100,7 +129,8 @@
     }
   }
 
-  function analyzeCurrentEmail(force = false) {
+  async function analyzeCurrentEmail(force = false) {
+    await loadCache();
     const email = getOpenedEmail();
     if (!email) return;
 
@@ -146,7 +176,7 @@
           );
           return;
         }
-        cache.set(key, resp.data);
+        saveToCache(key, resp.data);
         const state = resp.data.label === "urgent" ? "urgent" : "ready";
         renderCard(email.anchorEl, state, resp.data, retry);
       }
@@ -161,6 +191,7 @@
   const observer = new MutationObserver(scheduleCheck);
   observer.observe(document.body, { childList: true, subtree: true });
   window.addEventListener("hashchange", scheduleCheck);
+  chrome.runtime.sendMessage({ type: "WARM_UP" }, () => void chrome.runtime.lastError);
   scheduleCheck();
 })();
 
