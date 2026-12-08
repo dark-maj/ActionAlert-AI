@@ -1,4 +1,4 @@
-﻿from fastapi import FastAPI, HTTPException,Header,Depends,Request
+from fastapi import FastAPI, HTTPException,Header,Depends,Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from src.classifier import predict
@@ -6,6 +6,7 @@ from src.extractor import extract
 from src.gmail_auth import get_service, list_recent_emails
 from dateutil import parser as dateparser
 from datetime import datetime, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from contextlib import asynccontextmanager
 from src.storage import init_db,save_email,get_email,list_emails,delete_email,delete_older_than
 from src.notifier import send_alert
@@ -85,6 +86,30 @@ def rate_limit_classify(request: Request):
     hits.append(now)
 
 
+def _get_app_tz():
+    tz_name = os.getenv("TIMEZONE", "UTC")
+    try:
+        return ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError:
+        return timezone.utc
+
+
+def _hours_until_deadline(deadline: str | None) -> float | None:
+    """Parse a deadline string into hours from now in the configured timezone."""
+    if not deadline:
+        return None
+    try:
+        deadline_dt = dateparser.parse(deadline, fuzzy=True)
+        if not deadline_dt:
+            return None
+        tz = _get_app_tz()
+        if deadline_dt.tzinfo is None:
+            deadline_dt = deadline_dt.replace(tzinfo=tz)
+        return (deadline_dt - datetime.now(tz)).total_seconds() / 3600
+    except Exception:
+        return None
+
+
 @app.post("/classify",dependencies=[Depends(rate_limit_classify)])
 def classifier(req:EmailRequest):
     text = (req.subject + " " + req.body).strip()
@@ -99,16 +124,10 @@ def classifier(req:EmailRequest):
     if str(label[0]) == "urgent":
         extracted = extract(text)
     deadline = extracted.get("deadline")
-    if str(label[0]) == "urgent" and deadline:
-        try:
-            deadline_dt = dateparser.parse(deadline, fuzzy=True)
-            if deadline_dt:
-                deadline_dt = deadline_dt.replace(tzinfo=timezone.utc)
-                hours_until = (deadline_dt - datetime.now(timezone.utc)).total_seconds() / 3600
-                if hours_until <= 24:
-                    print(f"[ALERT] Urgent email - deadline in {hours_until:.1f}h: {deadline}")
-        except Exception:
-            pass
+    if str(label[0]) == "urgent":
+        hours_until = _hours_until_deadline(deadline)
+        if hours_until is not None and 0 <= hours_until <= 24:
+            print(f"[ALERT] Urgent email - deadline in {hours_until:.1f}h: {deadline}")
     return ClassifyResponse(
           label=str(label[0]),
           confidence=round(float(confidence), 2),
@@ -126,6 +145,13 @@ def get_emails(n: int = 10):
     raw_emails = list_recent_emails(service, n=n)
     results = []
     for email in raw_emails:
+        # Skip already-classified emails before calling Gemini so repeated polls
+        # don't burn LLM quota or re-send alerts.
+        existing = get_email(email["id"])
+        if existing is not None:
+            results.append(existing)
+            continue
+
         text = (email["subject"] + " " + email["body"]).strip()
         label, confidence = predict(text)
 
@@ -136,24 +162,14 @@ def get_emails(n: int = 10):
             deadline = extracted.get("deadline")
             actions = extracted.get("actions", [])
 
-        # Only alert the first time we see an email, so repeated fetches
-        # (and the 30-min cron) don't resend the same alert.
-        is_new = get_email(email["id"]) is None
-        if str(label[0]) == "urgent" and deadline and is_new:
-            try:
-                deadline_dt = dateparser.parse(deadline, fuzzy=True)
-                if deadline_dt:
-                    deadline_dt = deadline_dt.replace(tzinfo=timezone.utc)
-                    hours_until = (deadline_dt - datetime.now(timezone.utc)).total_seconds() / 3600
-                    if hours_until <= 24:
-                        send_alert(
-                            f"🚨 Urgent email - deadline in {hours_until:.1f}h\n"
-                            f"From: {email['from']}\n"
-                            f"Subject: {email['subject']}\n"
-                            f"Deadline: {deadline}"
-                        )
-            except Exception:
-                pass
+        hours_until = _hours_until_deadline(deadline) if str(label[0]) == "urgent" else None
+        if hours_until is not None and 0 <= hours_until <= 24:
+            send_alert(
+                f"🚨 Urgent email - deadline in {hours_until:.1f}h\n"
+                f"From: {email['from']}\n"
+                f"Subject: {email['subject']}\n"
+                f"Deadline: {deadline}"
+            )
 
         result={
             "id": email["id"],
@@ -182,7 +198,7 @@ def remove_email(email_id: str):
     return {"deleted": email_id}
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def get_health():
     return {"Status":"ok"}
 
