@@ -96,12 +96,31 @@
     header.appendChild(titleWrap);
 
     if (state !== "loading") {
+      const btnGroup = document.createElement("div");
+      btnGroup.className = "aa-btn-group";
+
+      if ((state === "urgent" || state === "ready") && payload.onFeedback) {
+        const fbBtn = document.createElement("button");
+        fbBtn.type = "button";
+        fbBtn.className = "aa-feedback-btn";
+        const targetLabel = payload.label === "urgent" ? "not_urgent" : "urgent";
+        fbBtn.textContent = targetLabel === "urgent" ? "Mark Urgent" : "Mark Not Urgent";
+        fbBtn.addEventListener("click", () => {
+          fbBtn.disabled = true;
+          fbBtn.textContent = "Saved ✓";
+          payload.onFeedback(targetLabel);
+        });
+        btnGroup.appendChild(fbBtn);
+      }
+
       const retryBtn = document.createElement("button");
       retryBtn.type = "button";
       retryBtn.className = "aa-retry";
       retryBtn.textContent = "Re-analyze";
       retryBtn.addEventListener("click", onRetry);
-      header.appendChild(retryBtn);
+      btnGroup.appendChild(retryBtn);
+
+      header.appendChild(btnGroup);
     }
 
     card.appendChild(header);
@@ -114,7 +133,15 @@
       return card;
     }
 
-    if (state === "ready" && payload.label === "urgent") {
+    if (state === "urgent") {
+      if (payload.extracting) {
+        const loadingMeta = document.createElement("div");
+        loadingMeta.className = "aa-meta";
+        loadingMeta.textContent = "Extracting deadline & action items…";
+        card.appendChild(loadingMeta);
+        return card;
+      }
+
       if (payload.deadline) {
         const deadlineEl = document.createElement("div");
         deadlineEl.className = "aa-deadline";
@@ -147,6 +174,18 @@
     }
   }
 
+  function sendMsg(msg) {
+    return new Promise((resolve) => {
+      chrome.runtime.sendMessage(msg, (resp) => {
+        if (chrome.runtime.lastError) {
+          resolve({ ok: false, error: chrome.runtime.lastError.message });
+        } else {
+          resolve(resp || { ok: false, error: "No response" });
+        }
+      });
+    });
+  }
+
   async function analyzeCurrentEmail(force = false) {
     await loadCache();
     const email = getOpenedEmail();
@@ -159,46 +198,65 @@
     lastKey = key;
 
     const retry = () => analyzeCurrentEmail(true);
+    const makeFeedbackHandler = (predictedLabel) => (correctLabel) => {
+      sendMsg({
+        type: "SUBMIT_FEEDBACK",
+        text: `${email.subject} ${email.body}`.trim().slice(0, 2000),
+        predicted_label: predictedLabel,
+        correct_label: correctLabel
+      });
+    };
 
     if (!force && cache.has(key)) {
       const cached = cache.get(key);
       const state = cached.label === "urgent" ? "urgent" : "ready";
-      renderCard(email.anchorEl, state, cached, retry);
+      renderCard(email.anchorEl, state, { ...cached, onFeedback: makeFeedbackHandler(cached.label) }, retry);
       return;
     }
 
     renderCard(email.anchorEl, "loading", {}, retry);
 
-    chrome.runtime.sendMessage(
-      {
-        type: "CLASSIFY_EMAIL",
-        subject: email.subject,
-        body: email.body.slice(0, 6000)
-      },
-      (resp) => {
-        if (chrome.runtime.lastError) {
-          renderCard(
-            email.anchorEl,
-            "error",
-            { error: chrome.runtime.lastError.message },
-            retry
-          );
-          return;
-        }
-        if (!resp || !resp.ok) {
-          renderCard(
-            email.anchorEl,
-            "error",
-            { error: (resp && resp.error) || "Classification failed" },
-            retry
-          );
-          return;
-        }
-        saveToCache(key, resp.data);
-        const state = resp.data.label === "urgent" ? "urgent" : "ready";
-        renderCard(email.anchorEl, state, resp.data, retry);
+    const payload = { subject: email.subject, body: email.body.slice(0, 6000) };
+    let quickResp = await sendMsg({ type: "CLASSIFY_QUICK", ...payload });
+
+    // Graceful fallback if the server hasn't deployed /classify/quick yet.
+    if (!quickResp.ok && quickResp.status === 404) {
+      const fullResp = await sendMsg({ type: "CLASSIFY_EMAIL", ...payload });
+      if (!fullResp.ok) {
+        renderCard(email.anchorEl, "error", { error: fullResp.error }, retry);
+        return;
       }
-    );
+      saveToCache(key, fullResp.data);
+      const state = fullResp.data.label === "urgent" ? "urgent" : "ready";
+      renderCard(email.anchorEl, state, { ...fullResp.data, onFeedback: makeFeedbackHandler(fullResp.data.label) }, retry);
+      return;
+    }
+
+    if (!quickResp.ok) {
+      renderCard(email.anchorEl, "error", { error: quickResp.error || "Classification failed" }, retry);
+      return;
+    }
+
+    const { label, confidence } = quickResp.data;
+    const onFeedback = makeFeedbackHandler(label);
+
+    if (label !== "urgent") {
+      const finalData = { label, confidence, deadline: null, actions: [], category: null };
+      saveToCache(key, finalData);
+      renderCard(email.anchorEl, "ready", { ...finalData, onFeedback }, retry);
+      return;
+    }
+
+    // Instant UI: show URGENT badge immediately while Gemini extracts details.
+    renderCard(email.anchorEl, "urgent", { label, confidence, extracting: true, onFeedback }, retry);
+
+    const extractResp = await sendMsg({ type: "EXTRACT_DETAILS", ...payload });
+    const details = extractResp.ok
+      ? extractResp.data
+      : { deadline: null, actions: [], category: null };
+    const finalData = { label, confidence, ...details };
+    saveToCache(key, finalData);
+    renderCard(email.anchorEl, "urgent", { ...finalData, onFeedback }, retry);
   }
 
   function applyInboxPill(subjectEl, result) {
