@@ -89,6 +89,7 @@ def list_recent_emails(service, n: int = 10) -> list[dict]:
           headers = msg.get("payload", {}).get("headers", [])
           subject = next((h["value"] for h in headers if h["name"].lower() == "subject"), "")
           sender = next((h["value"] for h in headers if h["name"].lower() == "from"), "")
+          date = next((h["value"] for h in headers if h["name"].lower() == "date"), "")
 
           body = _extract_body(msg.get("payload", {}))
 
@@ -96,6 +97,7 @@ def list_recent_emails(service, n: int = 10) -> list[dict]:
               "id": msg["id"],
               "subject": subject,
               "from": sender,
+              "date": date,
               "snippet": msg.get("snippet", ""),
               "body": body or msg.get("snippet", ""),  # fall back to snippet if body extraction fails
           })

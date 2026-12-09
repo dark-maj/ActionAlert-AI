@@ -1,36 +1,47 @@
 import os
 import json
-import google.generativeai as genai
+from google import genai
+from google.genai import types
 from dotenv import load_dotenv
 
 load_dotenv()
-genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 
 EMPTY_RESULT = {"deadline": None, "actions": [], "category": None}
 VALID_CATEGORIES = {"domain_expiry", "billing", "security", "deadline", "meeting", "other"}
 
 
-def extract(email_text:str)->dict:
-    """Return {"deadline": str|None, "actions": [str], "category": str|None}. Never raises:
-    if Gemini fails or returns something unusable we fall back to an empty result,
-    so a bad LLM reply can't turn /classify into a 500."""
+def extract(
+    email_text: str,
+    email_date: str | None = None,
+    api_key: str | None = None,
+) -> dict:
+    """Return {"deadline": str|None, "actions": [str], "category": str|None}.
+    Never raises: if Gemini fails or returns something unusable we fall back to an
+    empty result, so a bad LLM reply can't turn /classify or /extract into a 500.
+    """
+    key = (api_key or "").strip() or os.getenv("GEMINI_API_KEY")
+    if not key:
+        return dict(EMPTY_RESULT)
+
+    date_context = f"\n  Email Date: {email_date}" if email_date else ""
     prompt = f"""You are an email assistant. Analyze the email below and extract:
-  1. deadline: any date or time mentioned (as a string), or null if none
+  1. deadline: any date or time mentioned (prefer ISO-8601 if resolvable from Email Date, otherwise as a string), or null if none
   2. actions: a list of things the recipient needs to do (empty list if none)
   3. category: one of "domain_expiry", "billing", "security", "deadline", "meeting", or "other"
 
   Respond ONLY with valid JSON in this exact format:
-  {{"deadline": "...", "actions": ["...", "..."], "category": "..."}}
+  {{"deadline": "...", "actions": ["...", "..."], "category": "..."}}{date_context}
 
   Email:
   {email_text}"""
 
     try:
-        model=genai.GenerativeModel("gemini-3.5-flash")
-        # Ask for raw JSON so Gemini doesn't wrap it in ``` fences or add prose.
-        response = model.generate_content(
-            prompt,
-            generation_config={"response_mime_type": "application/json"},
+        client = genai.Client(api_key=key)
+        model_name = os.getenv("GEMINI_MODEL", "gemini-3.5-flash")
+        response = client.models.generate_content(
+            model=model_name,
+            contents=prompt,
+            config=types.GenerateContentConfig(response_mime_type="application/json"),
         )
         data = json.loads(response.text)
     except Exception as e:
