@@ -22,8 +22,8 @@ def clean_text(text):# cleaning the text
 
 def build_pipeline():
     pipe=Pipeline([
-        ('tfidf',TfidfVectorizer()),
-        ('clf',LogisticRegression())
+        ('tfidf',TfidfVectorizer(ngram_range=(1, 2), sublinear_tf=True, min_df=2)),
+        ('clf',LogisticRegression(class_weight="balanced"))
 
     ])
     return pipe

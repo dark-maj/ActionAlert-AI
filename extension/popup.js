@@ -1,18 +1,21 @@
 const DEFAULT_API_URL = "https://actionalert-ai.onrender.com";
 
 const apiUrlInput = document.getElementById("apiUrl");
+const geminiKeyInput = document.getElementById("geminiKey");
 const statusEl = document.getElementById("status");
 const testBodyEl = document.getElementById("testBody");
 const resultEl = document.getElementById("result");
 
-chrome.storage.sync.get({ apiBaseUrl: DEFAULT_API_URL }, (stored) => {
+chrome.storage.sync.get({ apiBaseUrl: DEFAULT_API_URL, geminiApiKey: "" }, (stored) => {
   apiUrlInput.value = stored.apiBaseUrl || DEFAULT_API_URL;
+  geminiKeyInput.value = stored.geminiApiKey || "";
 });
 
 document.getElementById("saveBtn").addEventListener("click", () => {
   const value = (apiUrlInput.value || DEFAULT_API_URL).trim().replace(/\/+$/, "");
-  chrome.storage.sync.set({ apiBaseUrl: value }, () => {
-    statusEl.textContent = `Saved: ${value}`;
+  const geminiApiKey = (geminiKeyInput.value || "").trim();
+  chrome.storage.sync.set({ apiBaseUrl: value, geminiApiKey }, () => {
+    statusEl.textContent = `Saved settings (${value}).`;
   });
 });
 
