@@ -259,15 +259,15 @@
     renderCard(email.anchorEl, "urgent", { ...finalData, onFeedback }, retry);
   }
 
-  function applyInboxPill(subjectEl, result) {
+  function applyInboxPill(containerEl, result) {
     if (!result || result.label !== "urgent") return;
-    if (subjectEl.querySelector(".aa-inbox-pill")) return;
+    if (containerEl.querySelector(".aa-inbox-pill")) return;
 
     const pill = document.createElement("span");
     pill.className = "aa-inbox-pill";
     pill.textContent = "URGENT";
     pill.title = `ActionAlert AI: ${Math.round(result.confidence * 100)}% urgent`;
-    subjectEl.prepend(pill);
+    containerEl.prepend(pill);
   }
 
   function scanInboxRows() {
@@ -277,9 +277,10 @@
 
     const pending = [];
     for (const row of rows) {
-      const subjectEl = row.querySelector(".bog");
+      const subjectEl = row.querySelector(".bog, .bqe, .y6");
       if (!subjectEl) continue;
 
+      const pillTarget = row.querySelector(".y6") || subjectEl;
       const snippetEl = row.querySelector(".y2");
       const subject = (subjectEl.innerText || "").replace(/^URGENT\s*/, "").trim();
       const snippet = (snippetEl ? snippetEl.innerText : "").trim();
@@ -287,13 +288,13 @@
 
       const key = `${subject}::${snippet.slice(0, 160)}`;
       if (batchCache.has(key)) {
-        applyInboxPill(subjectEl, batchCache.get(key));
+        applyInboxPill(pillTarget, batchCache.get(key));
         continue;
       }
 
       if (row.dataset.aaPending === "1") continue;
       row.dataset.aaPending = "1";
-      pending.push({ row, subjectEl, key, subject, body: snippet });
+      pending.push({ row, pillTarget, key, subject, body: snippet });
     }
 
     if (!pending.length) return;
@@ -307,6 +308,7 @@
       (resp) => {
         batchInFlight = false;
         if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data || !Array.isArray(resp.data.results)) {
+          console.warn("[ActionAlert AI] Batch classify failed:", chrome.runtime.lastError || resp);
           for (const p of pending) delete p.row.dataset.aaPending;
           return;
         }
@@ -314,7 +316,7 @@
           const item = pending[idx];
           if (!item) return;
           batchCache.set(item.key, res);
-          applyInboxPill(item.subjectEl, res);
+          applyInboxPill(item.pillTarget, res);
         });
       }
     );
