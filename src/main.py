@@ -8,7 +8,7 @@ from dateutil import parser as dateparser
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from contextlib import asynccontextmanager
-from src.storage import init_db,save_email,get_email,list_emails,delete_email,delete_older_than
+from src.storage import init_db,save_email,get_email,list_emails,delete_email,delete_older_than,save_feedback,list_feedback
 from src.notifier import send_alert
 import os
 import secrets
@@ -41,12 +41,30 @@ MODEL_PATH = "models/classifier.pkl"
 class EmailRequest(BaseModel):
     subject: str = ""
     body: str
+    date: str | None = None
 class ClassifyResponse(BaseModel):
     label: str
     confidence: float
     deadline: str | None
     actions: list[str]
     category: str | None = None
+
+
+class QuickClassifyResponse(BaseModel):
+    label: str
+    confidence: float
+
+
+class ExtractResponse(BaseModel):
+    deadline: str | None
+    actions: list[str]
+    category: str | None = None
+
+
+class FeedbackRequest(BaseModel):
+    text: str
+    predicted_label: str
+    correct_label: str
 
 
 class BatchClassifyRequest(BaseModel):
@@ -125,7 +143,7 @@ def _hours_until_deadline(deadline: str | None) -> float | None:
 
 
 @app.post("/classify",dependencies=[Depends(rate_limit_classify)])
-def classifier(req:EmailRequest):
+def classifier(req:EmailRequest, x_gemini_api_key: str | None = Header(None)):
     text = (req.subject + " " + req.body).strip()
     if not text:
         raise HTTPException(status_code=400, detail="Email body cannot be empty")
@@ -134,9 +152,9 @@ def classifier(req:EmailRequest):
     label, confidence = predict(text)
     # Only pay for the slow Gemini call when the cheap model says it matters,
     # same as /emails does.
-    extracted = {"deadline": None, "actions": []}
+    extracted = {"deadline": None, "actions": [], "category": None}
     if str(label[0]) == "urgent":
-        extracted = extract(text)
+        extracted = extract(text, email_date=req.date, api_key=x_gemini_api_key)
     deadline = extracted.get("deadline")
     if str(label[0]) == "urgent":
         hours_until = _hours_until_deadline(deadline)
@@ -148,6 +166,32 @@ def classifier(req:EmailRequest):
           deadline=deadline,
           actions=extracted.get("actions", []),
           category=extracted.get("category"),
+    )
+
+
+@app.post("/classify/quick", response_model=QuickClassifyResponse, dependencies=[Depends(rate_limit_classify)])
+def classify_quick(req: EmailRequest):
+    """Fast local-only classification (<50ms) so the UI can render immediately."""
+    text = (req.subject + " " + req.body).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Email body cannot be empty")
+    if not os.path.exists(MODEL_PATH):
+        raise HTTPException(status_code=503, detail="Model file not available")
+    label, confidence = predict(text)
+    return QuickClassifyResponse(label=str(label[0]), confidence=round(float(confidence), 2))
+
+
+@app.post("/extract", response_model=ExtractResponse, dependencies=[Depends(rate_limit_classify)])
+def extract_details(req: EmailRequest, x_gemini_api_key: str | None = Header(None)):
+    """Extract deadline, action items, and category via Gemini."""
+    text = (req.subject + " " + req.body).strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="Email body cannot be empty")
+    extracted = extract(text, email_date=req.date, api_key=x_gemini_api_key)
+    return ExtractResponse(
+        deadline=extracted.get("deadline"),
+        actions=extracted.get("actions", []),
+        category=extracted.get("category"),
     )
 
 
@@ -196,10 +240,12 @@ def get_emails(n: int = 10):
 
         deadline = None
         actions = []
+        category = None
         if str(label[0]) == "urgent":
-            extracted = extract(text)
+            extracted = extract(text, email_date=email.get("date"))
             deadline = extracted.get("deadline")
             actions = extracted.get("actions", [])
+            category = extracted.get("category")
 
         hours_until = _hours_until_deadline(deadline) if str(label[0]) == "urgent" else None
         if hours_until is not None and 0 <= hours_until <= 24:
@@ -219,6 +265,7 @@ def get_emails(n: int = 10):
             "confidence": round(float(confidence), 2),
             "deadline": deadline,
             "actions": actions,
+            "category": category,
         }
         save_email(result)
         results.append(result)
@@ -235,6 +282,21 @@ def remove_email(email_id: str):
     if not delete_email(email_id):
         raise HTTPException(status_code=404, detail="Email not found")
     return {"deleted": email_id}
+
+
+@app.post("/feedback", dependencies=[Depends(rate_limit_classify)])
+def submit_feedback(req: FeedbackRequest):
+    if req.correct_label not in {"urgent", "not_urgent"}:
+        raise HTTPException(status_code=400, detail="correct_label must be 'urgent' or 'not_urgent'")
+    if not req.text.strip():
+        raise HTTPException(status_code=400, detail="text cannot be empty")
+    fid = save_feedback(req.text.strip()[:2000], req.predicted_label, req.correct_label)
+    return {"saved": True, "id": fid}
+
+
+@app.get("/feedback", dependencies=[Depends(verify_password)])
+def get_feedback(limit: int = 100):
+    return {"feedback": list_feedback(limit=limit)}
 
 
 @app.api_route("/health", methods=["GET", "HEAD"])
