@@ -65,10 +65,14 @@ def _q(sql):
 
 def _ensure_column(conn, table, column, col_type):
     """Add a column if it doesn't exist yet (works on both SQLite and Postgres)."""
-    try:
+    if use_postgres():
+        # Don't try/except here: a failed statement aborts the whole Postgres
+        # transaction, so everything after it in init_db() would fail too.
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN IF NOT EXISTS {column} {col_type}")
+        return
+    existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+    if column not in existing:
         conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
-    except Exception:
-        pass
 
 
 def init_db():
