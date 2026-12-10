@@ -49,11 +49,75 @@ async function warmUpBackend() {
   }
 }
 
+// ---------- Snooze reminders (chrome.alarms + notifications) ----------
+
+const SNOOZE_STORAGE_KEY = "aaSnoozes";
+const SNOOZE_PREFIX = "aa-snooze:";
+
+async function getSnoozes() {
+  const stored = await chrome.storage.local.get({ [SNOOZE_STORAGE_KEY]: {} });
+  return stored[SNOOZE_STORAGE_KEY] || {};
+}
+
+async function createSnooze({ when, subject, deadline, url }) {
+  const whenMs = Number(when);
+  if (!Number.isFinite(whenMs)) throw new Error("Invalid reminder time");
+  const id = `${SNOOZE_PREFIX}${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const snoozes = await getSnoozes();
+  snoozes[id] = { subject: subject || "", deadline: deadline || null, url: url || "", when: whenMs };
+  await chrome.storage.local.set({ [SNOOZE_STORAGE_KEY]: snoozes });
+  await chrome.alarms.create(id, { when: Math.max(whenMs, Date.now() + 1000) });
+  return { id, when: whenMs };
+}
+
+async function removeSnooze(id) {
+  const snoozes = await getSnoozes();
+  const info = snoozes[id];
+  delete snoozes[id];
+  await chrome.storage.local.set({ [SNOOZE_STORAGE_KEY]: snoozes });
+  return info;
+}
+
+chrome.alarms.onAlarm.addListener(async (alarm) => {
+  if (!alarm.name.startsWith(SNOOZE_PREFIX)) return;
+  const snoozes = await getSnoozes();
+  const info = snoozes[alarm.name];
+  if (!info) return;
+  chrome.notifications.create(alarm.name, {
+    type: "basic",
+    iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+    title: "ActionAlert AI reminder",
+    message: info.deadline ? `${info.subject}\nDeadline: ${info.deadline}` : info.subject || "Snoozed email",
+    priority: 2,
+    requireInteraction: true
+  });
+});
+
+chrome.notifications.onClicked.addListener(async (notificationId) => {
+  if (!notificationId.startsWith(SNOOZE_PREFIX)) return;
+  const info = await removeSnooze(notificationId);
+  chrome.notifications.clear(notificationId);
+  if (info && info.url && info.url.startsWith("https://mail.google.com/")) {
+    chrome.tabs.create({ url: info.url });
+  }
+});
+
+chrome.notifications.onClosed.addListener((notificationId) => {
+  if (notificationId.startsWith(SNOOZE_PREFIX)) removeSnooze(notificationId);
+});
+
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   if (!message) return false;
 
   if (message.type === "WARM_UP") {
     warmUpBackend().then(() => sendResponse({ ok: true }));
+    return true;
+  }
+
+  if (message.type === "SNOOZE") {
+    createSnooze(message)
+      .then((data) => sendResponse({ ok: true, data }))
+      .catch((err) => sendResponse({ ok: false, error: err.message || "Could not set reminder" }));
     return true;
   }
 
