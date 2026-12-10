@@ -34,6 +34,16 @@
   let batchFailures = 0;
   let batchRetryAt = 0;
 
+  // After the extension is reloaded or updated, the copy already running in an open
+  // Gmail tab loses its chrome.* access and every call throws.
+  function extensionAlive() {
+    try {
+      return Boolean(chrome.runtime && chrome.runtime.id);
+    } catch (_) {
+      return false;
+    }
+  }
+
   function normalizeSubject(subject) {
     return (subject || "").replace(/^URGENT\s*/i, "").trim().toLowerCase();
   }
@@ -115,10 +125,15 @@
   }
 
   async function updateSenderRules(mutator) {
-    const synced = await chrome.storage.sync.get({ senderRules: { urgent: [], ignore: [] } });
-    const next = normalizeRules(synced.senderRules);
-    mutator(next);
-    await chrome.storage.sync.set({ senderRules: normalizeRules(next) });
+    try {
+      const synced = await chrome.storage.sync.get({ senderRules: { urgent: [], ignore: [] } });
+      const next = normalizeRules(synced.senderRules);
+      mutator(next);
+      await chrome.storage.sync.set({ senderRules: normalizeRules(next) });
+    } catch (err) {
+      const reason = extensionAlive() ? err.message : "the extension was updated, refresh this Gmail tab";
+      console.warn(`[ActionAlert AI] Could not save sender rule: ${reason}`);
+    }
   }
 
   function addSenderRule(type, target) {
@@ -417,13 +432,22 @@
 
   function sendMsg(msg) {
     return new Promise((resolve) => {
-      chrome.runtime.sendMessage(msg, (resp) => {
-        if (chrome.runtime.lastError) {
-          resolve({ ok: false, error: chrome.runtime.lastError.message });
-        } else {
-          resolve(resp || { ok: false, error: "No response" });
-        }
-      });
+      const reloaded = { ok: false, error: "The extension was updated. Refresh this Gmail tab." };
+      if (!extensionAlive()) {
+        resolve(reloaded);
+        return;
+      }
+      try {
+        chrome.runtime.sendMessage(msg, (resp) => {
+          if (chrome.runtime.lastError) {
+            resolve({ ok: false, error: chrome.runtime.lastError.message });
+          } else {
+            resolve(resp || { ok: false, error: "No response" });
+          }
+        });
+      } catch (_) {
+        resolve(reloaded);
+      }
     });
   }
 
@@ -677,10 +701,19 @@
     );
   }
 
+  function stopWatching() {
+    observer.disconnect();
+    window.removeEventListener("hashchange", scheduleCheck);
+  }
+
   function scheduleCheck() {
     if (debounceTimer) return;
     debounceTimer = setTimeout(() => {
       debounceTimer = null;
+      if (!extensionAlive()) {
+        stopWatching();
+        return;
+      }
       analyzeCurrentEmail(false);
       scanInboxRows();
     }, 350);
