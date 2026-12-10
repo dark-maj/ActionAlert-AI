@@ -3,102 +3,63 @@
 <head>
   <meta charset="UTF-8" />
   <title>ActionAlert AI</title>
-  <style>
-    body {
-      font-family: system-ui, -apple-system, sans-serif;
-      width: 320px;
-      margin: 0;
-      padding: 14px;
-      color: #1f2937;
-      background: #ffffff;
-    }
-    h1 {
-      font-size: 15px;
-      margin: 0 0 10px;
-    }
-    label {
-      display: block;
-      font-size: 12px;
-      font-weight: 600;
-      margin: 8px 0 4px;
-    }
-    input, textarea {
-      width: 100%;
-      box-sizing: border-box;
-      border: 1px solid #d1d5db;
-      border-radius: 6px;
-      padding: 6px 8px;
-      font-size: 12px;
-      font-family: inherit;
-    }
-    textarea {
-      min-height: 70px;
-      resize: vertical;
-    }
-    .row {
-      display: flex;
-      gap: 6px;
-      margin-top: 8px;
-    }
-    button {
-      border: 0;
-      border-radius: 6px;
-      padding: 7px 10px;
-      font-size: 12px;
-      font-weight: 600;
-      cursor: pointer;
-      background: #111827;
-      color: #ffffff;
-    }
-    button.secondary {
-      background: #e5e7eb;
-      color: #111827;
-    }
-    textarea.rules {
-      min-height: 44px;
-    }
-    .hint {
-      font-size: 11px;
-      color: #6b7280;
-      margin-top: 4px;
-    }
-    #status, #result {
-      margin-top: 8px;
-      font-size: 12px;
-      white-space: pre-wrap;
-    }
-  </style>
+  <link rel="stylesheet" href="ui.css" />
 </head>
-<body>
-  <h1>ActionAlert AI for Gmail</h1>
-
-  <label for="apiUrl">Backend API URL</label>
-  <input id="apiUrl" type="url" placeholder="https://actionalert-ai.onrender.com" />
-
-  <label for="geminiKey">Gemini API Key (optional, BYOK)</label>
-  <input id="geminiKey" type="password" placeholder="Uses server key if left blank" />
-
-  <label for="urgentRules">Always urgent senders</label>
-  <textarea id="urgentRules" class="rules" placeholder="One per line: namecheap.com, billing@, alerts@bank.com"></textarea>
-
-  <label for="ignoreRules">Muted senders</label>
-  <textarea id="ignoreRules" class="rules" placeholder="One per line: unstop.news, newsletter@"></textarea>
-  <div class="hint">Use a domain (example.com), an address prefix (billing@), or a full address. Matching senders skip the API.</div>
-
-  <div class="row">
-    <button id="saveBtn" class="secondary" type="button">Save Settings</button>
-    <button id="resetBtn" class="secondary" type="button">Use Live Render</button>
+<body class="popup">
+  <div class="top"><h1>ActionAlert AI</h1></div>
+  <div class="notice" id="offNotice" hidden>
+    ActionAlert is off, so emails aren't being checked.
+    <div><button class="primary" id="setupBtn" type="button">Set it up</button></div>
   </div>
-  <div id="status"></div>
 
-  <label for="testBody">Quick Test</label>
-  <textarea id="testBody" placeholder="Paste email text to classify..."></textarea>
-  <div class="row">
-    <button id="testBtn" type="button">Classify</button>
+  <div class="tabs" role="tablist">
+    <button type="button" role="tab" id="tabTasks" aria-controls="paneTasks" aria-selected="true">To-do</button>
+    <button type="button" role="tab" id="tabSettings" aria-controls="paneSettings" aria-selected="false">Settings</button>
   </div>
-  <div id="result"></div>
 
+  <section class="pane" id="paneTasks" role="tabpanel" aria-labelledby="tabTasks">
+    <form class="add" id="addForm">
+      <input type="text" id="newTask" maxlength="300" placeholder="Add a task" aria-label="New task" />
+      <button class="primary" type="submit">Add</button>
+    </form>
+    <ul class="tasks" id="tasks"></ul>
+    <p class="hint" id="empty" hidden>Nothing to do. Press “+ To-do” next to an urgent email in Gmail to add it here.</p>
+  </section>
+
+  <section class="pane" id="paneSettings" role="tabpanel" aria-labelledby="tabSettings" hidden>
+    <label class="choice"><input type="checkbox" id="basic" /><span><b>Check my emails</b>Uses the ActionAlert server</span></label>
+    <label class="choice"><input type="checkbox" id="ai" /><span><b>Find deadlines and tasks</b>Sends urgent emails you open to Google Gemini</span></label>
+    <label class="choice"><input type="checkbox" id="improve" /><span><b>Share my corrections</b>Saves the text of emails you correct for up to about 90 days</span></label>
+
+    <label class="field" for="urgentRules">Always urgent senders</label>
+    <textarea id="urgentRules" placeholder="billing@"></textarea>
+    <label class="field" for="ignoreRules">Muted senders</label>
+    <textarea id="ignoreRules" placeholder="unstop"></textarea>
+    <p class="hint">One per line: a word (unstop), a website (namecheap.com), the start of an address (billing@) or a full address.</p>
+
+    <details>
+      <summary>Advanced</summary>
+      <label class="field" for="apiUrl">Server address</label>
+      <input id="apiUrl" type="url" />
+      <label class="field" for="geminiKey">Your own Gemini API key (optional)</label>
+      <input id="geminiKey" type="password" autocomplete="off" placeholder="Leave empty to use the server's" />
+      <p class="hint">Saved on this computer and sent to the server with each deadline request.</p>
+      <div class="row"><button id="resetBtn" type="button">Use live server</button></div>
+      <label class="field" for="testBody">Test some text</label>
+      <textarea id="testBody" placeholder="Paste email text"></textarea>
+      <div class="row"><button id="testBtn" type="button">Check</button></div>
+      <div id="result" role="status"></div>
+    </details>
+
+    <div class="row">
+      <button class="primary" id="saveBtn" type="button">Save settings</button>
+      <button class="danger" id="deleteBtn" type="button">Delete my data</button>
+    </div>
+    <p class="status" id="status" role="status"></p>
+    <p class="hint"><a href="https://actionalert-ai.onrender.com/privacy.html" target="_blank" rel="noopener noreferrer">Privacy policy</a></p>
+  </section>
+
+  <script src="shared.js"></script>
   <script src="popup.js"></script>
 </body>
 </html>
-

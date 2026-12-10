@@ -223,3 +223,47 @@
 .aa-link-btn:hover {
   color: #1a73e8;
 }
+
+.aa-inbox {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.aa-inbox .aa-inbox-pill {
+  margin-right: 0;
+}
+
+.aa-inbox-pill.aa-pill-not_urgent,
+.aa-inbox-pill.aa-pill-muted {
+  background: #eef0ee;
+  color: #5f6368;
+  font-weight: 500;
+}
+
+.aa-inbox-tools {
+  display: inline-flex;
+  gap: 4px;
+}
+
+.aa-inbox-btn {
+  padding: 0 6px;
+  border: 1px solid #c4c7c5;
+  border-radius: 4px;
+  background: #ffffff;
+  color: #0b57d0;
+  font: 500 11px/16px "Google Sans", Roboto, Arial, sans-serif;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.aa-inbox-btn:hover:not(:disabled) {
+  background: #e8f0fe;
+}
+
+.aa-inbox-btn:disabled {
+  color: #146c2e;
+  cursor: default;
+}

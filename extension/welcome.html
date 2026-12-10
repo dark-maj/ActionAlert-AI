@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Set up ActionAlert AI</title>
+  <link rel="stylesheet" href="ui.css" />
+</head>
+<body class="welcome">
+  <main class="page">
+    <section id="setup">
+      <h1>Never miss a deadline in your email</h1>
+      <p>ActionAlert marks urgent emails in Gmail and helps you add them to a to-do list or calendar. First, choose what it may do. Nothing is checked until you turn it on.</p>
+
+      <div class="card">
+        <label class="choice">
+          <input type="checkbox" id="basic" />
+          <span><b>Check my emails for urgency</b>
+            Sends the subject and preview of the emails in your list, and the text of emails you open, to the ActionAlert server. The server checks them and does not save them.</span>
+        </label>
+        <label class="choice">
+          <input type="checkbox" id="ai" />
+          <span><b>Find deadlines and tasks</b>
+            Also sends the text of urgent emails you open to Google Gemini, an AI service.</span>
+        </label>
+        <label class="choice">
+          <input type="checkbox" id="improve" />
+          <span><b>Help improve ActionAlert (optional)</b>
+            When you correct a tag, saves that email's text for up to about 90 days. The developer may read it and use it to train the app.</span>
+        </label>
+      </div>
+
+      <p class="hint">Emails that look like login codes or password resets are skipped, but this can miss some. ActionAlert cannot send or delete your emails, and it never asks for your password.</p>
+      <p><button class="primary" id="start" type="button">Save and start</button></p>
+      <p class="status" id="status" role="status"></p>
+      <p class="hint"><a href="https://actionalert-ai.onrender.com/privacy.html" target="_blank" rel="noopener noreferrer">Read the privacy policy</a></p>
+    </section>
+
+    <section id="guide" hidden>
+      <h1>You're ready</h1>
+      <ol>
+        <li><b>Open Gmail.</b> If it's already open, refresh the page.</li>
+        <li><b>Look at the tags.</b> <span class="tag">URGENT</span> needs attention soon. <span class="tag calm">Not urgent</span> can wait. No tag means it isn't sure.</li>
+        <li><b>Press “+ To-do”</b> next to an urgent email to save it to your list.</li>
+        <li><b>Press “Calendar”</b> to add it to Google Calendar, then press Save there. Open the email first so the deadline can be filled in.</li>
+        <li><b>See your list</b> by pressing the red bell at the top right of Chrome. If you can't see it, press the puzzle piece, then the pin next to ActionAlert.</li>
+      </ol>
+      <h2>Please remember</h2>
+      <p>ActionAlert can make mistakes. Still look through your inbox, and check the date in the email itself. <b>An URGENT tag doesn't mean an email is genuine.</b> Scam emails often sound urgent, so don't press links or share bank details or codes because of a tag.</p>
+      <p><a class="btn" href="https://mail.google.com/">Open Gmail</a></p>
+    </section>
+  </main>
+  <script src="shared.js"></script>
+  <script src="welcome.js"></script>
+</body>
+</html>

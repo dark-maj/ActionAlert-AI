@@ -1,13 +1,21 @@
-const DEFAULT_API_URL = "https://actionalert-ai.onrender.com";
+importScripts("shared.js");
 
 async function getSettings() {
-  const stored = await chrome.storage.sync.get({
-    apiBaseUrl: DEFAULT_API_URL,
+  const { apiBaseUrl, geminiApiKey: syncedKey } = await chrome.storage.sync.get({
+    apiBaseUrl: AA.DEFAULT_API_URL,
     geminiApiKey: ""
   });
+  let { geminiApiKey } = await chrome.storage.local.get({ geminiApiKey: "" });
+  if (syncedKey) {
+    // Older versions synced the key to the Google account; keep it on this computer only.
+    geminiApiKey = geminiApiKey || syncedKey;
+    await chrome.storage.local.set({ geminiApiKey });
+    await chrome.storage.sync.remove("geminiApiKey");
+  }
+  const baseUrl = (apiBaseUrl || "").replace(/\/+$/, "");
   return {
-    baseUrl: (stored.apiBaseUrl || DEFAULT_API_URL).replace(/\/+$/, ""),
-    geminiApiKey: (stored.geminiApiKey || "").trim()
+    baseUrl: AA.ALLOWED_API_URLS.includes(baseUrl) ? baseUrl : AA.DEFAULT_API_URL,
+    geminiApiKey: (geminiApiKey || "").trim()
   };
 }
 
@@ -41,6 +49,7 @@ async function postJson(path, payload, includeGeminiKey = false) {
 }
 
 async function warmUpBackend() {
+  if (!(await AA.getConsent()).basic) return;
   const { baseUrl } = await getSettings();
   try {
     await fetch(`${baseUrl}/health`, { method: "GET" });
@@ -48,6 +57,26 @@ async function warmUpBackend() {
     // Best-effort warm-up; ignore errors.
   }
 }
+
+// ---------- First run and to-do count ----------
+
+chrome.runtime.onInstalled.addListener(async () => {
+  updateBadge();
+  if (!(await AA.getConsent()).basic) {
+    chrome.tabs.create({ url: chrome.runtime.getURL("welcome.html") });
+  }
+});
+
+async function updateBadge() {
+  const open = (await AA.getTasks()).filter((t) => !t.done).length;
+  chrome.action.setBadgeBackgroundColor({ color: "#d93025" });
+  chrome.action.setBadgeText({ text: open ? String(open) : "" });
+}
+
+chrome.runtime.onStartup.addListener(updateBadge);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes[AA.TASKS_KEY]) updateBadge();
+});
 
 // ---------- Snooze reminders (chrome.alarms + notifications) ----------
 
@@ -97,7 +126,7 @@ chrome.notifications.onClicked.addListener(async (notificationId) => {
   if (!notificationId.startsWith(SNOOZE_PREFIX)) return;
   const info = await removeSnooze(notificationId);
   chrome.notifications.clear(notificationId);
-  if (info && info.url && info.url.startsWith("https://mail.google.com/")) {
+  if (info && info.url && AA.isGmailUrl(info.url)) {
     chrome.tabs.create({ url: info.url });
   }
 });
@@ -121,27 +150,43 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
 
+  // need: which permission the person must have given before this data is sent.
+  const email = { subject: (message.subject || "").slice(0, 500), body: (message.body || "").slice(0, 6000) };
   const routes = {
-    CLASSIFY_EMAIL: () =>
-      postJson("/classify", { subject: message.subject || "", body: message.body || "" }, true),
-    CLASSIFY_QUICK: () =>
-      postJson("/classify/quick", { subject: message.subject || "", body: message.body || "" }),
-    EXTRACT_DETAILS: () =>
-      postJson("/extract", { subject: message.subject || "", body: message.body || "" }, true),
-    CLASSIFY_BATCH: () =>
-      postJson("/classify/batch", { items: message.items || [] }),
-    SUBMIT_FEEDBACK: () =>
-      postJson("/feedback", {
-        text: message.text || "",
-        predicted_label: message.predicted_label || "",
-        correct_label: message.correct_label || ""
-      })
+    CLASSIFY_QUICK: { need: "basic", run: () => postJson("/classify/quick", email) },
+    CLASSIFY_BATCH: {
+      need: "basic",
+      run: () =>
+        postJson("/classify/batch", {
+          items: (message.items || []).slice(0, 50).map((i) => ({
+            subject: (i.subject || "").slice(0, 500),
+            body: (i.body || "").slice(0, 500)
+          }))
+        })
+    },
+    EXTRACT_DETAILS: {
+      need: "ai",
+      run: () => postJson("/extract", { ...email, date: (message.date || "").slice(0, 100) || null }, true)
+    },
+    SUBMIT_FEEDBACK: {
+      need: "improve",
+      run: () =>
+        postJson("/feedback", {
+          text: (message.text || "").slice(0, 2000),
+          predicted_label: message.predicted_label || "",
+          correct_label: message.correct_label || ""
+        })
+    }
   };
 
-  const handler = routes[message.type];
-  if (!handler) return false;
+  const route = routes[message.type];
+  if (!route) return false;
 
-  handler()
+  AA.getConsent()
+    .then((consent) => {
+      if (!consent[route.need]) throw new Error("This is turned off in ActionAlert settings.");
+      return route.run();
+    })
     .then((data) => sendResponse({ ok: true, data }))
     .catch((err) =>
       sendResponse({ ok: false, status: err.status || 0, error: err.message || "Request failed" })

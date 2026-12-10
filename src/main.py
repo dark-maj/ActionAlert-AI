@@ -1,6 +1,6 @@
 from fastapi import FastAPI, HTTPException,Header,Depends,Request
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from src.classifier import predict
 from src.extractor import extract
 from src.gmail_auth import get_service, list_recent_emails
@@ -8,7 +8,7 @@ from dateutil import parser as dateparser
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from contextlib import asynccontextmanager
-from src.storage import init_db,save_email,get_email,list_emails,delete_email,delete_older_than,save_feedback,list_feedback
+from src.storage import init_db,save_email,get_email,list_emails,delete_email,delete_older_than,save_feedback,list_feedback,delete_feedback_older_than
 from src.notifier import send_alert
 import os
 import secrets
@@ -26,6 +26,8 @@ def cleanup_old_emails():
         removed = delete_older_than(days)
         if removed:
             print(f"Retention: removed {removed} emails older than {days} days")
+    # Corrections contain email text from other people, so they always expire.
+    delete_feedback_older_than(int(os.getenv("FEEDBACK_RETENTION_DAYS", "90")))
 
 
 @asynccontextmanager
@@ -36,12 +38,22 @@ async def lifespan(app):
 app = FastAPI(lifespan=lifespan)
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["Strict-Transport-Security"] = "max-age=31536000"
+    return response
+
+
 MODEL_PATH = "models/classifier.pkl"
 
 class EmailRequest(BaseModel):
-    subject: str = ""
-    body: str
-    date: str | None = None
+    subject: str = Field(default="", max_length=1000)
+    body: str = Field(max_length=20000)
+    date: str | None = Field(default=None, max_length=100)
 class ClassifyResponse(BaseModel):
     label: str
     confidence: float
@@ -62,9 +74,9 @@ class ExtractResponse(BaseModel):
 
 
 class FeedbackRequest(BaseModel):
-    text: str
-    predicted_label: str
-    correct_label: str
+    text: str = Field(max_length=5000)
+    predicted_label: str = Field(max_length=20)
+    correct_label: str = Field(max_length=20)
 
 
 class BatchClassifyRequest(BaseModel):
@@ -88,12 +100,32 @@ def verify_password(x_app_password: str = Header(None)):
         raise HTTPException(status_code=401, detail="Invalid or missing password")
 
 
-# /classify is public and calls Gemini, so cap how often one visitor can hit it.
+# Public routes are capped per visitor. Routes that call Gemini or save data get
+# a low limit; local-model routes get a higher one because a whole household or
+# college can share one IP address.
 # In-memory: resets on restart and is per-process, which is fine for one
 # Render instance.
 CLASSIFY_LIMIT = 10
+FAST_LIMIT = 60
 CLASSIFY_WINDOW = 60  # seconds
 _classify_hits = defaultdict(deque)
+_fast_hits = defaultdict(deque)
+
+# Total Gemini calls per day on the server's own key, so a bug or abuse can't
+# run up a bill.
+_gemini_day = {"date": None, "count": 0}
+
+
+def use_gemini_quota(user_key: str | None) -> bool:
+    if user_key and user_key.strip():
+        return True
+    today = datetime.now(timezone.utc).date()
+    if _gemini_day["date"] != today:
+        _gemini_day.update(date=today, count=0)
+    if _gemini_day["count"] >= int(os.getenv("GEMINI_DAILY_LIMIT", "500")):
+        return False
+    _gemini_day["count"] += 1
+    return True
 
 
 def client_ip(request: Request):
@@ -105,17 +137,25 @@ def client_ip(request: Request):
     return request.client.host if request.client else "unknown"
 
 
-def rate_limit_classify(request: Request):
+def _check_limit(all_hits, limit: int, request: Request):
     now = time.monotonic()
-    hits = _classify_hits[client_ip(request)]
+    hits = all_hits[client_ip(request)]
     while hits and now - hits[0] > CLASSIFY_WINDOW:
         hits.popleft()
-    if len(hits) >= CLASSIFY_LIMIT:
+    if len(hits) >= limit:
         raise HTTPException(
             status_code=429,
             detail="Too many requests - please wait a minute and try again.",
         )
     hits.append(now)
+
+
+def rate_limit_classify(request: Request):
+    _check_limit(_classify_hits, CLASSIFY_LIMIT, request)
+
+
+def rate_limit_fast(request: Request):
+    _check_limit(_fast_hits, FAST_LIMIT, request)
 
 
 def _get_app_tz():
@@ -153,13 +193,9 @@ def classifier(req:EmailRequest, x_gemini_api_key: str | None = Header(None)):
     # Only pay for the slow Gemini call when the cheap model says it matters,
     # same as /emails does.
     extracted = {"deadline": None, "actions": [], "category": None}
-    if str(label[0]) == "urgent":
+    if str(label[0]) == "urgent" and use_gemini_quota(x_gemini_api_key):
         extracted = extract(text, email_date=req.date, api_key=x_gemini_api_key)
     deadline = extracted.get("deadline")
-    if str(label[0]) == "urgent":
-        hours_until = _hours_until_deadline(deadline)
-        if hours_until is not None and 0 <= hours_until <= 24:
-            print(f"[ALERT] Urgent email - deadline in {hours_until:.1f}h: {deadline}")
     return ClassifyResponse(
           label=str(label[0]),
           confidence=round(float(confidence), 2),
@@ -169,7 +205,7 @@ def classifier(req:EmailRequest, x_gemini_api_key: str | None = Header(None)):
     )
 
 
-@app.post("/classify/quick", response_model=QuickClassifyResponse, dependencies=[Depends(rate_limit_classify)])
+@app.post("/classify/quick", response_model=QuickClassifyResponse, dependencies=[Depends(rate_limit_fast)])
 def classify_quick(req: EmailRequest):
     """Fast local-only classification (<50ms) so the UI can render immediately."""
     text = (req.subject + " " + req.body).strip()
@@ -187,6 +223,8 @@ def extract_details(req: EmailRequest, x_gemini_api_key: str | None = Header(Non
     text = (req.subject + " " + req.body).strip()
     if not text:
         raise HTTPException(status_code=400, detail="Email body cannot be empty")
+    if not use_gemini_quota(x_gemini_api_key):
+        raise HTTPException(status_code=429, detail="Today's limit for finding deadlines was reached. Try again tomorrow.")
     extracted = extract(text, email_date=req.date, api_key=x_gemini_api_key)
     return ExtractResponse(
         deadline=extracted.get("deadline"),
@@ -195,7 +233,7 @@ def extract_details(req: EmailRequest, x_gemini_api_key: str | None = Header(Non
     )
 
 
-@app.post("/classify/batch", response_model=BatchClassifyResponse, dependencies=[Depends(rate_limit_classify)])
+@app.post("/classify/batch", response_model=BatchClassifyResponse, dependencies=[Depends(rate_limit_fast)])
 def classify_batch(req: BatchClassifyRequest):
     """Fast local-only batch classification for Gmail inbox list rows (no Gemini calls)."""
     if len(req.items) > 50:

@@ -63,7 +63,7 @@
 
       <!-- Right Action CTAs -->
       <div class="nav-actions">
-        <a href="#studio" class="btn btn-ghost btn-sm" id="navSignInBtn" data-action="owner-inbox">
+        <a href="#studio" class="btn btn-ghost btn-sm" id="navSignInBtn" data-action="owner-inbox" data-owner-only hidden>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"></path>
             <polyline points="10 17 15 12 10 7"></polyline>
@@ -817,7 +817,7 @@
             Test the Intelligence Live.
           </h2>
           <p class="section-desc">
-            Submit custom email text to test the public classifier, or unlock the authenticated owner inbox to synchronize with Gmail.
+            Paste an email to see whether it is urgent, what its deadline is and what you need to do. Text you paste is sent to our server and, if urgent, to Google Gemini, so leave out anything private.
           </p>
         </div>
 
@@ -834,7 +834,7 @@
               Public Classifier Playground
             </button>
 
-            <button class="studio-tab-btn" id="tabBtnInbox" data-tab="tabInboxDashboard" role="tab" aria-selected="false" aria-controls="tabInboxDashboard">
+            <button class="studio-tab-btn" id="tabBtnInbox" data-owner-only hidden data-tab="tabInboxDashboard" role="tab" aria-selected="false" aria-controls="tabInboxDashboard">
               <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"></path>
                 <polyline points="22,6 12,13 2,6"></polyline>
@@ -1104,6 +1104,7 @@
             <li><a href="#studio" class="footer-link">Live Playground</a></li>
             <li><a href="https://github.com/dark-maj/ActionAlert-AI" target="_blank" rel="noopener noreferrer" class="footer-link">GitHub Repository</a></li>
             <li><a href="/docs" target="_blank" rel="noopener noreferrer" class="footer-link">FastAPI Swagger Docs</a></li>
+            <li><a href="/privacy.html" class="footer-link">Privacy Policy</a></li>
             <li><a href="/health" target="_blank" rel="noopener noreferrer" class="footer-link">Health Check</a></li>
           </ul>
         </div>
