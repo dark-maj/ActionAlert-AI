@@ -1,9 +1,13 @@
 (() => {
   const CARD_ID = "actionalert-ai-card";
-  const CACHE_STORAGE_KEY = "aaEmailCache2";
+  const CACHE_STORAGE_KEY = "aaEmailCache3";
   const TODO_STORAGE_KEY = "aaTodos2";
-  const INBOX_STORAGE_KEY = "aaInboxCache";
-  const OLD_STORAGE_KEYS = ["aaEmailCache", "aaTodos"]; // contained email text
+  const INBOX_STORAGE_KEY = "aaInboxCache2";
+  // 1.0 saved email text; 1.1.0 saved results that could disagree with the inbox.
+  const OLD_STORAGE_KEYS = ["aaEmailCache", "aaTodos", "aaEmailCache2", "aaInboxCache"];
+  // The model learned from short texts. Long emails with footers make it miss urgent
+  // ones, so judge urgency on about as much text as Gmail's preview shows.
+  const URGENCY_BODY_CHARS = 100;
   const MAX_CACHE_ENTRIES = 100;
   const MAX_TODO_ENTRIES = 200;
   const MAX_INBOX_ENTRIES = 500;
@@ -31,6 +35,7 @@
   const cache = new Map();
   const batchCache = new Map();
   const openedVerdicts = new Map(); // results and corrections from opened emails
+  const inboxResults = new Map(); // what the inbox list showed, so an opened email agrees with it
   let todoState = {};
   let taskIds = new Set();
   let consent = AA.NO_CONSENT;
@@ -79,6 +84,7 @@
       for (const [k, v] of stored[CACHE_STORAGE_KEY]) cache.set(k, v);
       for (const [k, v] of stored[INBOX_STORAGE_KEY].batch) batchCache.set(k, v);
       for (const [k, v] of stored[INBOX_STORAGE_KEY].opened) openedVerdicts.set(k, v);
+      await keepOldCorrections();
       todoState = stored[TODO_STORAGE_KEY] || {};
       taskIds = new Set((await AA.getTasks()).map((t) => t.id));
       const synced = await chrome.storage.sync.get({ senderRules: { urgent: [], ignore: [] } });
@@ -89,13 +95,40 @@
     }
   }
 
+  // Drop results saved by 1.1.0, but keep the tags the person corrected (confidence 1).
+  async function keepOldCorrections() {
+    const old = await chrome.storage.local.get({ aaEmailCache2: [], aaInboxCache: { opened: [] } });
+    const corrected = ([, v]) => v && v.confidence === 1;
+    for (const [k, v] of old.aaEmailCache2.filter(corrected)) cache.set(k, v);
+    for (const [k, v] of old.aaInboxCache.opened.filter(corrected)) openedVerdicts.set(k, v);
+    if (cache.size) await saveToCache();
+    if (openedVerdicts.size) await saveInboxCache();
+  }
+
+  // Find results by Gmail's conversation id. Sender + subject is only a fallback, because
+  // companies reuse the same subject for different emails.
+  function putByEmail(map, email, value) {
+    const entry = { ...value, threadId: email.threadId };
+    for (const key of [email.threadId, email.emailKey]) {
+      if (!key) continue;
+      map.delete(key);
+      map.set(key, entry);
+    }
+  }
+
+  function getByEmail(map, email) {
+    if (email.threadId && map.has(email.threadId)) return map.get(email.threadId);
+    const entry = map.get(email.emailKey);
+    return entry && (!email.threadId || !entry.threadId) ? entry : undefined;
+  }
+
   function trimMap(map, max) {
     while (map.size > max) map.delete(map.keys().next().value);
   }
 
   async function saveToCache(key, value) {
     if (!consent.basic) return;
-    cache.set(key, value);
+    if (key) cache.set(key, value);
     trimMap(cache, MAX_CACHE_ENTRIES);
     try {
       await chrome.storage.local.set({ [CACHE_STORAGE_KEY]: Array.from(cache.entries()) });
@@ -513,6 +546,7 @@
     lastKey = key;
 
     const emailKey = verdictKey(email.sender, email.subject);
+    const emailRef = { threadId: email.threadId, emailKey };
     const ctx = {
       key,
       taskId: email.threadId || emailKey,
@@ -527,8 +561,7 @@
     };
     const remember = (data) => {
       saveToCache(key, data);
-      openedVerdicts.delete(emailKey);
-      openedVerdicts.set(emailKey, {
+      putByEmail(openedVerdicts, emailRef, {
         label: data.label, confidence: data.confidence, deadline: data.deadline, actions: data.actions
       });
       saveInboxCache();
@@ -603,14 +636,23 @@
       return;
     }
 
-    show("loading", {});
-    const quickResp = await sendMsg({ type: "CLASSIFY_QUICK", ...payload });
-    if (!quickResp.ok) {
-      show("error", { error: quickResp.error || "Classification failed" });
-      return;
+    // Already tagged in the inbox: show the same answer here.
+    let result = getByEmail(inboxResults, emailRef);
+    if (!tagFor(result, false)) {
+      show("loading", {});
+      const quickResp = await sendMsg({
+        type: "CLASSIFY_QUICK",
+        subject: email.subject,
+        body: email.body.replace(/\s+/g, " ").slice(0, URGENCY_BODY_CHARS)
+      });
+      if (!quickResp.ok) {
+        show("error", { error: quickResp.error || "Classification failed" });
+        return;
+      }
+      result = quickResp.data;
     }
 
-    const base = { label: quickResp.data.label, confidence: quickResp.data.confidence, ...noDetails };
+    const base = { label: result.label, confidence: result.confidence, ...noDetails };
     if (base.label === "urgent") {
       await showUrgent(base, null);
       return;
@@ -686,7 +728,7 @@
     const threadEl = row.querySelector("[data-legacy-thread-id]");
     const threadId = cleanThreadId(threadEl && threadEl.getAttribute("data-legacy-thread-id"));
     const emailKey = verdictKey(sender, subject);
-    return { subject, snippet, sender, emailKey, taskId: threadId || emailKey, url: threadUrl(threadId) };
+    return { subject, snippet, sender, threadId, emailKey, taskId: threadId || emailKey, url: threadUrl(threadId) };
   }
 
   function scanInboxRows() {
@@ -703,7 +745,7 @@
 
       // Sender rules decide without any API call.
       const rule = matchSenderRule(email.sender);
-      const opened = openedVerdicts.get(email.emailKey);
+      const opened = getByEmail(openedVerdicts, email);
       if (rule) {
         applyInboxTag(row, email, rule.type === "urgent"
           ? { ...opened, label: "urgent", confidence: 1.0, rule: rule.rule }
@@ -720,7 +762,8 @@
       }
       const key = AA.hashText(`${email.sender}|${email.subject}|${email.snippet.slice(0, 160)}`);
       applyInboxTag(row, email, batchCache.get(key) || null);
-      if (!batchCache.has(key)) pending.set(key, { subject: email.subject, body: email.snippet });
+      if (batchCache.has(key)) putByEmail(inboxResults, email, batchCache.get(key));
+      else pending.set(key, { subject: email.subject, body: email.snippet });
     }
 
     // Server failed recently: rules and saved results still apply, API calls wait.
@@ -777,7 +820,7 @@
       lastKey = null;
       if (!consent.basic) {
         // Turned off or data deleted: forget everything held in this tab.
-        for (const map of [cache, batchCache, openedVerdicts]) map.clear();
+        for (const map of [cache, batchCache, openedVerdicts, inboxResults]) map.clear();
         todoState = {};
         removeOurUi();
       }
