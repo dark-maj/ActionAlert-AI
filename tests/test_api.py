@@ -14,6 +14,8 @@ def client(tmp_path, monkeypatch):
     monkeypatch.delenv("APP_PASSWORD", raising=False)
     monkeypatch.setenv("TIMEZONE", "UTC")
     main_mod._classify_hits.clear()
+    main_mod._fast_hits.clear()
+    main_mod._gemini_day.update(date=None, count=0)
     storage.init_db()
     with TestClient(main_mod.app) as c:
         yield c
@@ -148,3 +150,37 @@ def test_hours_until_deadline_rejects_past_deadlines(monkeypatch):
     assert past_hours is not None and past_hours < 0
     assert future_hours is not None and 0 <= future_hours <= 24
 
+
+def test_inbox_checks_do_not_use_up_the_gemini_limit(client, monkeypatch):
+    monkeypatch.setattr(main_mod, "extract", lambda *a, **k: {"deadline": None, "actions": [], "category": None})
+    body = {"subject": "Hi", "body": "Pay today"}
+    for _ in range(main_mod.CLASSIFY_LIMIT + 5):
+        assert client.post("/classify/quick", json=body).status_code == 200
+    for _ in range(main_mod.CLASSIFY_LIMIT):
+        assert client.post("/extract", json=body).status_code == 200
+    assert client.post("/extract", json=body).status_code == 429
+
+
+def test_daily_gemini_cap_spares_people_using_their_own_key(client, monkeypatch):
+    monkeypatch.setenv("GEMINI_DAILY_LIMIT", "1")
+    monkeypatch.setattr(main_mod, "extract", lambda *a, **k: {"deadline": None, "actions": [], "category": None})
+    body = {"subject": "Hi", "body": "Pay today"}
+    assert client.post("/extract", json=body).status_code == 200
+    assert client.post("/extract", json=body).status_code == 429
+    assert client.post("/extract", json=body, headers={"X-Gemini-Api-Key": "mine"}).status_code == 200
+
+
+def test_oversized_email_is_rejected_and_headers_are_set(client):
+    res = client.post("/classify/quick", json={"subject": "", "body": "x" * 20001})
+    assert res.status_code == 422
+    assert res.headers["X-Frame-Options"] == "DENY"
+
+
+def test_old_feedback_expires(client):
+    storage.save_feedback("old email text", "urgent", "not_urgent")
+    old = (datetime.now(timezone.utc) - timedelta(days=91)).isoformat()
+    with storage.connect() as conn:
+        conn.execute("UPDATE feedback SET created_at = ?", (old,))
+    storage.save_feedback("new email text", "urgent", "not_urgent")
+    main_mod.cleanup_old_emails()
+    assert [f["text"] for f in storage.list_feedback()] == ["new email text"]

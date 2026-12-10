@@ -168,6 +168,12 @@ def delete_older_than(days):
         return cur.rowcount
 
 
+def delete_feedback_older_than(days):
+    cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).isoformat()
+    with connect() as conn:
+        return conn.execute(_q("DELETE FROM feedback WHERE created_at < ?"), (cutoff,)).rowcount
+
+
 def list_emails(limit=50, label=None):
     sql = "SELECT * FROM emails WHERE (status IS NULL OR status = 'active')"
     params = []

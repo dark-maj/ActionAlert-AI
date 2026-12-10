@@ -2,7 +2,7 @@
 
 ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls out the deadline and the to-dos, and sends you a Telegram alert when something urgent is due within 24 hours.
 
-**Live demo:** <https://actionalert-ai.onrender.com>. The classifier is public, so you can paste any email and try it. The inbox dashboard needs the owner password. The free Render plan sleeps when idle, so the first request can take about 30 seconds.
+**Live demo:** <https://actionalert-ai.onrender.com>. The classifier is public, so you can paste any email and try it. The owner's inbox dashboard is at `/?owner` and needs the owner password. The free Render plan sleeps when idle, so the first request can take about 30 seconds.
 
 ---
 
@@ -29,7 +29,8 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 - **Feedback loop:** the Chrome extension's card lets you correct a label; corrections are stored in a `feedback` table (readable at `GET /feedback`) to fold back into `data/emails.csv`.
 - **Persistent storage:** PostgreSQL (Neon, pooled via `psycopg_pool`) in production when `DATABASE_URL` is set, or SQLite locally, sharing the same SQL queries.
 - **Retention:** emails older than `RETENTION_DAYS` (default `30`) are cleaned up automatically on startup and on `/emails` runs.
-- **Auth & rate limiting:** `/emails`, `/history`, and `DELETE /history/{id}` require an `X-App-Password` header (verified with `secrets.compare_digest` when `APP_PASSWORD` is set). `/classify`, `/classify/quick`, `/classify/batch`, `/extract`, and `POST /feedback` stay public and are rate-limited to 10 requests/minute per client IP.
+- **Auth & rate limiting:** `/emails`, `/history`, and `DELETE /history/{id}` require an `X-App-Password` header (verified with `secrets.compare_digest` when `APP_PASSWORD` is set). `/classify`, `/classify/quick`, `/classify/batch`, `/extract`, and `POST /feedback` stay public. Local-model routes (`/classify/quick`, `/classify/batch`) allow 60 requests/minute per client IP; the others allow 10. `GEMINI_DAILY_LIMIT` caps total Gemini calls per day on the server's key.
+- **Permission first:** the extension sends nothing until the user turns it on. Gemini and sharing corrections are separate, optional choices. Emails that look like login codes or password resets are skipped. See `frontend/privacy.html`.
 - **Bring your own key:** send an `X-Gemini-Api-Key` header (set in the extension popup) to use your own Gemini key instead of the server's.
 
 ---
@@ -76,9 +77,9 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | `POST` | `/classify` | public (10 req/min/IP) | Body `{"subject": "...", "body": "...", "date": "..."}` (`date` optional) → label, confidence, deadline, actions, category. Optional `X-Gemini-Api-Key` header |
-| `POST` | `/classify/quick` | public (10 req/min/IP) | Local model only, no Gemini (<50ms) → label, confidence |
+| `POST` | `/classify/quick` | public (60 req/min/IP) | Local model only, no Gemini (<50ms) → label, confidence |
 | `POST` | `/extract` | public (10 req/min/IP) | Gemini only → deadline, actions, category. Optional `X-Gemini-Api-Key` header |
-| `POST` | `/classify/batch` | public (10 req/min/IP) | Body `{"items": [{"subject", "body"}, ...]}` (max 50), local model only → list of label, confidence |
+| `POST` | `/classify/batch` | public (60 req/min/IP) | Body `{"items": [{"subject", "body"}, ...]}` (max 50), local model only → list of label, confidence |
 | `POST` | `/feedback` | public (10 req/min/IP) | Body `{"text", "predicted_label", "correct_label"}` → saves a label correction |
 | `GET` | `/feedback?limit=100` | `X-App-Password` | Saved label corrections, newest first |
 | `GET` | `/emails?n=10` | `X-App-Password` | Fetch, classify, save, and alert on the latest `n` Gmail emails |
@@ -128,6 +129,8 @@ It reads `GET /feedback` (using `APP_PASSWORD` from `.env`; override the server 
 | Variable | Required | Description |
 |---|---|---|
 | `GEMINI_API_KEY` | yes | Google AI Studio key for deadline and action extraction |
+| `GEMINI_DAILY_LIMIT` | no | Most Gemini calls per day on the server's key from the public routes, default `500` |
+| `FEEDBACK_RETENTION_DAYS` | no | Delete shared corrections older than this many days, default `90` |
 | `GEMINI_MODEL` | no | Gemini model name, default `gemini-3.5-flash` |
 | `APP_PASSWORD` | in production | Owner password for `/emails`, `/history` and delete. If unset, those routes are open |
 | `GMAIL_TOKEN_JSON` | in production | Contents of `token.json`. Locally the file is used instead |
@@ -148,11 +151,11 @@ The `extension/` folder contains a Manifest V3 Chrome extension that classifies 
 
 1. Open `chrome://extensions` in Chrome and enable **Developer mode**.
 2. Click **Load unpacked** and select the `extension/` folder.
-3. Open any email in Gmail—an **ActionAlert AI** card appears above the message body. The urgency label shows instantly from `/classify/quick`; for urgent emails the deadline, action items, and category fill in once `/extract` returns. Use the card's feedback button to correct a wrong label.
-4. In the inbox list, visible rows are classified in one `/classify/batch` call and likely-urgent emails get an **URGENT** pill next to the subject. Opening an email or correcting its label updates the matching row's pill.
-5. On urgent cards, action items are checkboxes (ticks are saved per email), **Add to Calendar** opens a pre-filled Google Calendar event for the deadline (no extra OAuth scope), and **Snooze 1h** / **Remind before deadline** sets a Chrome notification that reopens the email when clicked.
-6. **Sender rules:** use the links at the bottom of the card ("Always urgent: namecheap.com", "Mute unstop.news") or edit the lists in the popup. A rule can be a domain (`example.com`, also matches subdomains), an address prefix (`billing@`), or a full address. Matching senders skip the classifier API entirely; "always urgent" wins if a sender is on both lists. Rules sync across your Chrome profile via `chrome.storage.sync`.
-7. Click the extension icon in Chrome's toolbar to test text manually, switch the backend URL (defaults to `https://actionalert-ai.onrender.com`; supports `http://127.0.0.1:8000` for local testing), or enter your own Gemini API key.
+3. A setup page opens. Choose what the extension may do, then refresh Gmail.
+4. **Inbox tags:** each visible email gets **URGENT** or **Not urgent**, or no tag when the model isn't sure. Urgent rows have **+ To-do** and **Calendar** buttons.
+5. **Opened emails:** a card shows the urgency and, if you allowed Gemini, the deadline and action items. You can correct the tag, add it to your to-do list or calendar, or set a reminder.
+6. **To-do list:** click the extension icon. Tasks are sorted by deadline and stay in your browser.
+7. **Settings (second tab):** change permissions, mute senders or mark them always urgent, or delete your data. A sender rule can be a word (`unstop`), a domain (`example.com`), an address prefix (`billing@`) or a full address. The server address and your own Gemini key are under Advanced.
 
 ---
 

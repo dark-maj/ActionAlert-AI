@@ -679,6 +679,13 @@ function initClassifierForm() {
    9. INBOX DASHBOARD (API /emails, /history, /history/{id})
    ========================================================= */
 function initInboxDashboard() {
+  // Older versions kept the password in the browser permanently.
+  localStorage.removeItem("appPassword");
+  // The owner's inbox only shows at /?owner. The server's password check is what protects it.
+  if (new URLSearchParams(location.search).has("owner")) {
+    document.querySelectorAll("[data-owner-only]").forEach(el => { el.hidden = false; });
+  }
+
   const loadBtn = document.getElementById("loadHistoryBtn");
   const fetchBtn = document.getElementById("fetchEmailsBtn");
   const logoutBtn = document.getElementById("inboxLogoutBtn");
@@ -706,13 +713,13 @@ function initInboxDashboard() {
   }
 
   function getPassword() {
-    let password = localStorage.getItem("appPassword");
+    let password = sessionStorage.getItem("appPassword");
     if (password) return password;
 
     password = prompt("Enter owner password to unlock private inbox operations:");
     if (!password || password.trim() === "") return null;
 
-    localStorage.setItem("appPassword", password.trim());
+    sessionStorage.setItem("appPassword", password.trim());
     return password.trim();
   }
 
@@ -734,7 +741,7 @@ function initInboxDashboard() {
       const res = await fetch(url, { ...options, headers });
 
       if (res.status === 401) {
-        localStorage.removeItem("appPassword");
+        sessionStorage.removeItem("appPassword");
         setStatus("Invalid password. Click again to retry.", true);
         return null;
       }
@@ -900,7 +907,7 @@ function initInboxDashboard() {
 
   if (logoutBtn) {
     logoutBtn.addEventListener("click", () => {
-      localStorage.removeItem("appPassword");
+      sessionStorage.removeItem("appPassword");
       currentEmails = [];
       updateDashboardStats([]);
       renderTable([]);
