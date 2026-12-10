@@ -5,6 +5,8 @@
   const MAX_CACHE_ENTRIES = 100;
   const MAX_TODO_ENTRIES = 200;
   const INBOX_URGENT_THRESHOLD = 0.58;
+  const BATCH_RETRY_MIN_MS = 15 * 1000;
+  const BATCH_RETRY_MAX_MS = 5 * 60 * 1000;
   const SNOOZE_LEAD_MS = 60 * 60 * 1000;
   const CATEGORY_LABELS = {
     domain_expiry: "Domain Expiry",
@@ -29,6 +31,8 @@
   let debounceTimer = null;
   let lastKey = null;
   let batchInFlight = false;
+  let batchFailures = 0;
+  let batchRetryAt = 0;
 
   function normalizeSubject(subject) {
     return (subject || "").replace(/^URGENT\s*/i, "").trim().toLowerCase();
@@ -633,6 +637,8 @@
         continue;
       }
 
+      // Server failed recently: rules and cached verdicts still apply, API calls wait.
+      if (Date.now() < batchRetryAt) continue;
       if (row.dataset.aaPending === "1") continue;
       row.dataset.aaPending = "1";
       pending.push({ row, pillTarget, key, subject, body: snippet });
@@ -648,11 +654,19 @@
       },
       (resp) => {
         batchInFlight = false;
-        if (chrome.runtime.lastError || !resp || !resp.ok || !resp.data || !Array.isArray(resp.data.results)) {
-          console.warn("[ActionAlert AI] Batch classify failed:", chrome.runtime.lastError || resp);
+        const runtimeError = chrome.runtime.lastError;
+        if (runtimeError || !resp || !resp.ok || !resp.data || !Array.isArray(resp.data.results)) {
+          const reason = (runtimeError && runtimeError.message) || (resp && resp.error) || "invalid response";
+          const delay = Math.min(BATCH_RETRY_MIN_MS * 2 ** batchFailures, BATCH_RETRY_MAX_MS);
+          batchFailures += 1;
+          batchRetryAt = Date.now() + delay;
+          console.warn(`[ActionAlert AI] Inbox check failed: ${reason}. Retrying in ${Math.round(delay / 1000)}s.`);
           for (const p of pending) delete p.row.dataset.aaPending;
+          setTimeout(scheduleCheck, delay + 100);
           return;
         }
+        batchFailures = 0;
+        batchRetryAt = 0;
         resp.data.results.forEach((res, idx) => {
           const item = pending[idx];
           if (!item) return;
@@ -674,6 +688,12 @@
 
   // Re-render when rules change (from the card or the popup).
   chrome.storage.onChanged.addListener((changes, area) => {
+    if (area === "sync" && changes.apiBaseUrl) {
+      // New backend: try it right away instead of waiting out the old one's delay.
+      batchFailures = 0;
+      batchRetryAt = 0;
+      scheduleCheck();
+    }
     if (area === "sync" && changes.senderRules) {
       senderRules = normalizeRules(changes.senderRules.newValue);
       lastKey = null;
