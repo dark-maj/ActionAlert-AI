@@ -54,6 +54,14 @@
       background: #e5e7eb;
       color: #111827;
     }
+    textarea.rules {
+      min-height: 44px;
+    }
+    .hint {
+      font-size: 11px;
+      color: #6b7280;
+      margin-top: 4px;
+    }
     #status, #result {
       margin-top: 8px;
       font-size: 12px;
@@ -69,6 +77,13 @@
 
   <label for="geminiKey">Gemini API Key (optional, BYOK)</label>
   <input id="geminiKey" type="password" placeholder="Uses server key if left blank" />
+
+  <label for="urgentRules">Always urgent senders</label>
+  <textarea id="urgentRules" class="rules" placeholder="One per line: namecheap.com, billing@, alerts@bank.com"></textarea>
+
+  <label for="ignoreRules">Muted senders</label>
+  <textarea id="ignoreRules" class="rules" placeholder="One per line: unstop.news, newsletter@"></textarea>
+  <div class="hint">Use a domain (example.com), an address prefix (billing@), or a full address. Matching senders skip the API.</div>
 
   <div class="row">
     <button id="saveBtn" class="secondary" type="button">Save Settings</button>
