@@ -12,7 +12,7 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 |---|---|
 | **Backend & API** | Python (`3.10+`, tested on `3.14`), FastAPI, Uvicorn, Pydantic |
 | **Urgency Classifier** | `scikit-learn` (`TfidfVectorizer` + `LogisticRegression`, serialized with `joblib`) |
-| **Action & Deadline Extraction** | Google Gemini (`gemini-3.5-flash` via `google-generativeai`, JSON mode) |
+| **Action & Deadline Extraction** | Google Gemini (`gemini-3.5-flash` via `google-genai`, JSON mode; override with `GEMINI_MODEL`) |
 | **Email & Notifications** | Gmail API (`google-api-python-client`, `gmail.readonly`), Telegram Bot API |
 | **Storage** | PostgreSQL (`psycopg` + `psycopg_pool`, e.g. Neon) in production; SQLite locally |
 | **Frontend** | Vanilla HTML, CSS, and JavaScript (`frontend/`), served via FastAPI `StaticFiles` |
@@ -22,13 +22,15 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 
 ## Features
 
-- **Two-stage AI pipeline:** a fast local TF-IDF + Logistic Regression classifier (`scikit-learn`) labels each email `urgent` or `not_urgent` with a confidence score; only `urgent` emails are sent to Gemini (`gemini-3.5-flash`) to extract deadlines and action items as structured JSON.
+- **Two-stage AI pipeline:** a fast local TF-IDF + Logistic Regression classifier (`scikit-learn`) labels each email `urgent` or `not_urgent` with a confidence score; only `urgent` emails are sent to Gemini (`gemini-3.5-flash`) to extract deadlines, action items, and a category (`domain_expiry`, `billing`, `security`, `deadline`, `meeting`, `other`) as structured JSON. The email's `Date` header is passed along so relative deadlines like "tomorrow" resolve to a real date.
 - **Gmail integration:** read-only OAuth access (`gmail.readonly`) fetches and classifies your latest emails.
 - **Telegram alerts:** urgent emails with a deadline in the next 24h are pushed to your phone once per email (with a console fallback if Telegram is unconfigured).
-- **Inbox dashboard:** history table with a label filter, urgent-row highlighting, a "Fetch new emails" button, and per-row delete.
+- **Inbox dashboard:** history table with a label filter, urgent-row highlighting, a "Fetch new emails" button, and per-row dismiss. Dismissed emails are kept with `status = 'dismissed'` and hidden, so they aren't re-classified or re-alerted on the next fetch.
+- **Feedback loop:** the Chrome extension's card lets you correct a label; corrections are stored in a `feedback` table (readable at `GET /feedback`) to fold back into `data/emails.csv`.
 - **Persistent storage:** PostgreSQL (Neon, pooled via `psycopg_pool`) in production when `DATABASE_URL` is set, or SQLite locally, sharing the same SQL queries.
 - **Retention:** emails older than `RETENTION_DAYS` (default `30`) are cleaned up automatically on startup and on `/emails` runs.
-- **Auth & rate limiting:** `/emails`, `/history`, and `DELETE /history/{id}` require an `X-App-Password` header (verified with `secrets.compare_digest` when `APP_PASSWORD` is set). `/classify` stays public for demos and is rate-limited to 10 requests/minute per client IP.
+- **Auth & rate limiting:** `/emails`, `/history`, and `DELETE /history/{id}` require an `X-App-Password` header (verified with `secrets.compare_digest` when `APP_PASSWORD` is set). `/classify`, `/classify/quick`, `/classify/batch`, `/extract`, and `POST /feedback` stay public and are rate-limited to 10 requests/minute per client IP.
+- **Bring your own key:** send an `X-Gemini-Api-Key` header (set in the extension popup) to use your own Gemini key instead of the server's.
 
 ---
 
@@ -73,10 +75,15 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 
 | Method | Path | Auth | Description |
 |---|---|---|---|
-| `POST` | `/classify` | public (10 req/min/IP) | Body `{"subject": "...", "body": "..."}` → label, confidence, deadline, actions |
+| `POST` | `/classify` | public (10 req/min/IP) | Body `{"subject": "...", "body": "...", "date": "..."}` (`date` optional) → label, confidence, deadline, actions, category. Optional `X-Gemini-Api-Key` header |
+| `POST` | `/classify/quick` | public (10 req/min/IP) | Local model only, no Gemini (<50ms) → label, confidence |
+| `POST` | `/extract` | public (10 req/min/IP) | Gemini only → deadline, actions, category. Optional `X-Gemini-Api-Key` header |
+| `POST` | `/classify/batch` | public (10 req/min/IP) | Body `{"items": [{"subject", "body"}, ...]}` (max 50), local model only → list of label, confidence |
+| `POST` | `/feedback` | public (10 req/min/IP) | Body `{"text", "predicted_label", "correct_label"}` → saves a label correction |
+| `GET` | `/feedback?limit=100` | `X-App-Password` | Saved label corrections, newest first |
 | `GET` | `/emails?n=10` | `X-App-Password` | Fetch, classify, save, and alert on the latest `n` Gmail emails |
-| `GET` | `/history?limit=50&label=urgent` | `X-App-Password` | Saved emails, newest first |
-| `DELETE` | `/history/{id}` | `X-App-Password` | Remove one saved email |
+| `GET` | `/history?limit=50&label=urgent` | `X-App-Password` | Saved active emails, newest first |
+| `DELETE` | `/history/{id}` | `X-App-Password` | Dismiss one saved email (soft delete) |
 | `GET / HEAD` | `/health` | public | Health check (`{"Status": "ok"}`) used by Render and keep-alive pings |
 
 ---
@@ -112,6 +119,7 @@ To retrain the classifier after editing `data/emails.csv`, run `python test_trai
 | Variable | Required | Description |
 |---|---|---|
 | `GEMINI_API_KEY` | yes | Google AI Studio key for deadline and action extraction |
+| `GEMINI_MODEL` | no | Gemini model name, default `gemini-3.5-flash` |
 | `APP_PASSWORD` | in production | Owner password for `/emails`, `/history` and delete. If unset, those routes are open |
 | `GMAIL_TOKEN_JSON` | in production | Contents of `token.json`. Locally the file is used instead |
 | `DATABASE_URL` | no | Postgres connection string (e.g. Neon, with `?sslmode=require`). If unset, SQLite is used |
@@ -131,8 +139,9 @@ The `extension/` folder contains a Manifest V3 Chrome extension that classifies 
 
 1. Open `chrome://extensions` in Chrome and enable **Developer mode**.
 2. Click **Load unpacked** and select the `extension/` folder.
-3. Open any email in Gmail—an **ActionAlert AI** card appears above the message body with the urgency label, confidence, deadline, and action items.
-4. Click the extension icon in Chrome's toolbar to test text manually or switch the backend URL (defaults to `https://actionalert-ai.onrender.com`; supports `http://127.0.0.1:8000` for local testing).
+3. Open any email in Gmail—an **ActionAlert AI** card appears above the message body. The urgency label shows instantly from `/classify/quick`; for urgent emails the deadline, action items, and category fill in once `/extract` returns. Use the card's feedback button to correct a wrong label.
+4. In the inbox list, visible rows are classified in one `/classify/batch` call and likely-urgent emails get an **URGENT** pill next to the subject. Opening an email or correcting its label updates the matching row's pill.
+5. Click the extension icon in Chrome's toolbar to test text manually, switch the backend URL (defaults to `https://actionalert-ai.onrender.com`; supports `http://127.0.0.1:8000` for local testing), or enter your own Gemini API key.
 
 ---
 
@@ -148,9 +157,9 @@ Optional cron-job.org jobs:
 
 ## Limitations and next steps
 
-- The classifier is trained on a small hand-labelled set (92 emails, balanced between the two labels), so treat its confidence as a rough signal. More labelled data is the biggest improvement available.
+- The classifier is trained on a small hand-labelled set (122 emails: 60 urgent, 62 not urgent), so treat its confidence as a rough signal. More labelled data, including exported `/feedback` corrections, is the biggest improvement available.
 - The Google OAuth app is unverified, which is fine for a single owner but not for other users.
-- Ideas: a Telegram chat bot (paste an email and get the classification back), "ignore" instead of delete, and moving from `google-generativeai` to the newer `google-genai` SDK.
+- Ideas: a Telegram chat bot (paste an email and get the classification back), feedback buttons on the web dashboard, and native Gmail labels via the `gmail.modify` scope. See `UPGRADE_GUIDE.md` for the full roadmap.
 
 ---
 
