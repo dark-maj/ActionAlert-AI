@@ -22,7 +22,7 @@ ActionAlert AI reads your Gmail inbox, flags the emails that need action, pulls 
 
 ## Features
 
-- **Two-stage AI pipeline:** a fast local TF-IDF + Logistic Regression classifier (`scikit-learn`) labels each email `urgent` or `not_urgent` with a confidence score; only `urgent` emails are sent to Gemini (`gemini-3.5-flash`) to extract deadlines, action items, and a category (`domain_expiry`, `billing`, `security`, `deadline`, `meeting`, `other`) as structured JSON. The email's `Date` header is passed along so relative deadlines like "tomorrow" resolve to a real date.
+- **Two-stage AI pipeline:** a fast local TF-IDF + Logistic Regression classifier (`scikit-learn`) labels each email `urgent` or `not_urgent` with a confidence score, checking long emails in short parts so footers don't hide a deadline; only `urgent` emails are sent to Gemini (`gemini-3.5-flash`) to extract deadlines, action items, and a category (`domain_expiry`, `billing`, `security`, `deadline`, `meeting`, `other`) as structured JSON. The email's `Date` header is passed along so relative deadlines like "tomorrow" resolve to a real date.
 - **Gmail integration:** read-only OAuth access (`gmail.readonly`) fetches and classifies your latest emails.
 - **Telegram alerts:** urgent emails with a deadline in the next 24h are pushed to your phone once per email (with a console fallback if Telegram is unconfigured).
 - **Inbox dashboard:** history table with a label filter, urgent-row highlighting, a "Fetch new emails" button, and per-row dismiss. Dismissed emails are kept with `status = 'dismissed'` and hidden, so they aren't re-classified or re-alerted on the next fetch.

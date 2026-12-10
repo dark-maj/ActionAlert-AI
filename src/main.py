@@ -1,7 +1,7 @@
 from fastapi import FastAPI, HTTPException,Header,Depends,Request
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from src.classifier import predict
+from src.classifier import predict, predict_email
 from src.extractor import extract
 from src.gmail_auth import get_service, list_recent_emails
 from dateutil import parser as dateparser
@@ -189,15 +189,15 @@ def classifier(req:EmailRequest, x_gemini_api_key: str | None = Header(None)):
         raise HTTPException(status_code=400, detail="Email body cannot be empty")
     if not os.path.exists(MODEL_PATH):
         raise HTTPException(status_code=503, detail="Model file not available")
-    label, confidence = predict(text)
+    label, confidence = predict_email(req.subject, req.body)
     # Only pay for the slow Gemini call when the cheap model says it matters,
     # same as /emails does.
     extracted = {"deadline": None, "actions": [], "category": None}
-    if str(label[0]) == "urgent" and use_gemini_quota(x_gemini_api_key):
+    if label == "urgent" and use_gemini_quota(x_gemini_api_key):
         extracted = extract(text, email_date=req.date, api_key=x_gemini_api_key)
     deadline = extracted.get("deadline")
     return ClassifyResponse(
-          label=str(label[0]),
+          label=label,
           confidence=round(float(confidence), 2),
           deadline=deadline,
           actions=extracted.get("actions", []),
@@ -213,8 +213,8 @@ def classify_quick(req: EmailRequest):
         raise HTTPException(status_code=400, detail="Email body cannot be empty")
     if not os.path.exists(MODEL_PATH):
         raise HTTPException(status_code=503, detail="Model file not available")
-    label, confidence = predict(text)
-    return QuickClassifyResponse(label=str(label[0]), confidence=round(float(confidence), 2))
+    label, confidence = predict_email(req.subject, req.body)
+    return QuickClassifyResponse(label=label, confidence=round(float(confidence), 2))
 
 
 @app.post("/extract", response_model=ExtractResponse, dependencies=[Depends(rate_limit_classify)])
@@ -269,23 +269,27 @@ def get_emails(n: int = 10):
         # Skip already-classified emails before calling Gemini so repeated polls
         # don't burn LLM quota or re-send alerts.
         existing = get_email(email["id"])
-        if existing is not None:
+        if existing is not None and (existing["label"] == "urgent" or existing.get("status") == "dismissed"):
             results.append(existing)
             continue
 
         text = (email["subject"] + " " + email["body"]).strip()
-        label, confidence = predict(text)
+        label, confidence = predict_email(email["subject"], email["body"])
+        # Saved as not urgent: keep it, unless the current check now finds it urgent.
+        if existing is not None and label != "urgent":
+            results.append(existing)
+            continue
 
         deadline = None
         actions = []
         category = None
-        if str(label[0]) == "urgent":
+        if label == "urgent":
             extracted = extract(text, email_date=email.get("date"))
             deadline = extracted.get("deadline")
             actions = extracted.get("actions", [])
             category = extracted.get("category")
 
-        hours_until = _hours_until_deadline(deadline) if str(label[0]) == "urgent" else None
+        hours_until = _hours_until_deadline(deadline) if label == "urgent" else None
         if hours_until is not None and 0 <= hours_until <= 24:
             send_alert(
                 f"🚨 Urgent email - deadline in {hours_until:.1f}h\n"
@@ -299,7 +303,7 @@ def get_emails(n: int = 10):
             "subject": email["subject"],
             "from": email["from"],
             "snippet": email["snippet"],
-            "label": str(label[0]),
+            "label": label,
             "confidence": round(float(confidence), 2),
             "deadline": deadline,
             "actions": actions,

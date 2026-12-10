@@ -75,3 +75,42 @@ def predict(text):
     model=pipeline.predict([c])
     confidence=pipeline.predict_proba([c]).max()
     return model,confidence
+
+
+# The model learned from short texts, so a long email with a footer looks "not
+# urgent" to it. Judge an email in pieces about as long as Gmail's preview.
+PART_CHARS = 100
+MAX_PARTS = 30
+# A later part has no subject to go on, so it must be this sure to count as urgent.
+LATER_PART_THRESHOLD = 0.7
+
+
+def split_parts(body):
+    """Group whole sentences into parts of up to about PART_CHARS characters."""
+    parts = []
+    current = ""
+    for sentence in re.split(r'(?<=[.!?])\s+|\n+', body):
+        # Break up text that has no full stops.
+        for piece in re.findall(r'.{1,%d}(?:\s+|$)|\S+' % PART_CHARS, sentence.strip()):
+            piece = piece.strip()
+            if current and len(current) + 1 + len(piece) > PART_CHARS:
+                parts.append(current)
+                current = piece
+            else:
+                current = f"{current} {piece}".strip()
+    if current:
+        parts.append(current)
+    return parts[:MAX_PARTS]
+
+
+def predict_email(subject, body):
+    """Like predict(), for a whole email: returns (label, confidence)."""
+    parts = split_parts(body) or [""]
+    texts = [clean_text(f"{subject} {parts[0]}")] + [clean_text(part) for part in parts[1:]]
+    pipeline = _get_pipeline()
+    urgent = list(pipeline.classes_).index("urgent")
+    scores = [float(row[urgent]) for row in pipeline.predict_proba(texts)]
+    score = scores[0]
+    if score < 0.5 and max(scores) >= LATER_PART_THRESHOLD:
+        score = max(scores)
+    return ("urgent", score) if score >= 0.5 else ("not_urgent", 1 - score)

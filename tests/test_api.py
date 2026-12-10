@@ -184,3 +184,62 @@ def test_old_feedback_expires(client):
     storage.save_feedback("new email text", "urgent", "not_urgent")
     main_mod.cleanup_old_emails()
     assert [f["text"] for f in storage.list_feedback()] == ["new email text"]
+
+
+FOOTER = (
+    " You are receiving this email because you have an account with us. Visit our help center for"
+    " articles and guides. Follow us for news and updates. Manage your preferences or unsubscribe."
+    " Privacy policy. Copyright 2026 All rights reserved."
+)
+
+
+def test_demo_finds_urgent_emails_despite_footers(client, monkeypatch):
+    monkeypatch.setattr(main_mod, "extract", lambda *a, **k: {"deadline": None, "actions": [], "category": None})
+    bill = "Your electricity bill is due tomorrow at 5 PM. Please pay today to avoid disconnection."
+    buried = (
+        "Hello, your credit card statement is ready to view online in your account at any time."
+        " Payment is due tomorrow. Pay immediately to avoid a late fee."
+    )
+    cases = [
+        ("Electricity bill overdue", bill, "urgent"),
+        ("Your monthly statement", buried, "urgent"),
+        ("Weekly newsletter", "Here are the top stories this week and articles to read.", "not_urgent"),
+    ]
+    for subject, body, expected in cases:
+        res = client.post("/classify", json={"subject": subject, "body": body + FOOTER * 3})
+        assert res.json()["label"] == expected, subject
+        assert 0.5 <= res.json()["confidence"] <= 1
+
+
+def test_dashboard_corrects_saved_emails_once_but_not_dismissed_ones(client, monkeypatch):
+    body = "Your electricity bill is due tomorrow at 5 PM. Please pay today to avoid disconnection." + FOOTER
+    emails = [
+        {"id": i, "subject": "Electricity bill overdue", "from": "a@b.c", "date": "", "snippet": "", "body": body}
+        for i in ("saved", "dismissed")
+    ]
+    for e in emails:
+        storage.save_email({**e, "label": "not_urgent", "confidence": 0.6, "actions": []})
+    storage.delete_email("dismissed")
+    calls = []
+
+    def fake_extract(text, **kwargs):
+        calls.append(text)
+        return {"deadline": None, "actions": ["Pay"], "category": "billing"}
+
+    monkeypatch.setattr(main_mod, "extract", fake_extract)
+    monkeypatch.setattr(main_mod, "get_service", lambda: object())
+    monkeypatch.setattr(main_mod, "list_recent_emails", lambda svc, n=10: emails)
+    client.get("/emails")
+    client.get("/emails")
+    assert len(calls) == 1
+    assert [(e["id"], e["label"]) for e in client.get("/history").json()["emails"]] == [("saved", "urgent")]
+
+
+def test_split_parts_keeps_every_word_of_text_without_full_stops():
+    from src.classifier import PART_CHARS, split_parts
+
+    text = "word " * 200 + "x" * 250
+    parts = split_parts(text)
+    assert "".join(parts).replace(" ", "") == text.replace(" ", "")
+    assert all(len(p) <= PART_CHARS for p in parts if "word" in p)
+    assert split_parts("  ") == []
