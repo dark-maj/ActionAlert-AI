@@ -112,6 +112,15 @@ pip install -r requirements.txt
 
 To retrain the classifier after editing `data/emails.csv`, run `python test_train.py`.
 
+To fold label corrections from the extension back into the model, run:
+
+```bash
+python scripts/retrain_from_feedback.py --dry-run   # preview
+python scripts/retrain_from_feedback.py             # merge into data/emails.csv and retrain
+```
+
+It reads `GET /feedback` (using `APP_PASSWORD` from `.env`; override the server with `--api-url` or `ACTIONALERT_API_URL`), appends new texts, relabels existing ones (newest correction wins), and retrains `models/classifier.pkl` only when something changed.
+
 ---
 
 ## Environment variables
@@ -141,7 +150,9 @@ The `extension/` folder contains a Manifest V3 Chrome extension that classifies 
 2. Click **Load unpacked** and select the `extension/` folder.
 3. Open any email in Gmail—an **ActionAlert AI** card appears above the message body. The urgency label shows instantly from `/classify/quick`; for urgent emails the deadline, action items, and category fill in once `/extract` returns. Use the card's feedback button to correct a wrong label.
 4. In the inbox list, visible rows are classified in one `/classify/batch` call and likely-urgent emails get an **URGENT** pill next to the subject. Opening an email or correcting its label updates the matching row's pill.
-5. Click the extension icon in Chrome's toolbar to test text manually, switch the backend URL (defaults to `https://actionalert-ai.onrender.com`; supports `http://127.0.0.1:8000` for local testing), or enter your own Gemini API key.
+5. On urgent cards, action items are checkboxes (ticks are saved per email), **Add to Calendar** opens a pre-filled Google Calendar event for the deadline (no extra OAuth scope), and **Snooze 1h** / **Remind before deadline** sets a Chrome notification that reopens the email when clicked.
+6. **Sender rules:** use the links at the bottom of the card ("Always urgent: namecheap.com", "Mute unstop.news") or edit the lists in the popup. A rule can be a domain (`example.com`, also matches subdomains), an address prefix (`billing@`), or a full address. Matching senders skip the classifier API entirely; "always urgent" wins if a sender is on both lists. Rules sync across your Chrome profile via `chrome.storage.sync`.
+7. Click the extension icon in Chrome's toolbar to test text manually, switch the backend URL (defaults to `https://actionalert-ai.onrender.com`; supports `http://127.0.0.1:8000` for local testing), or enter your own Gemini API key.
 
 ---
 
